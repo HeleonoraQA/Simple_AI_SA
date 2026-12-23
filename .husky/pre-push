@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+# Проверка файлов в пушимых коммитах на секреты.
+set -eu
+
+check="$(dirname "$0")/check-secrets.sh"
+zero="0000000000000000000000000000000000000000"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  local_sha=$(printf '%s' "$local_sha" | tr -d '\r')
+  remote_sha=$(printf '%s' "$remote_sha" | tr -d '\r')
+  [ -n "$local_sha" ] || continue
+  [ "$local_sha" = "$zero" ] && continue  # удаление ветки
+
+  if [ "$remote_sha" = "$zero" ]; then
+    # Новая ветка: проверяем все файлы в коммите.
+    git diff-tree --no-commit-id --name-only -r --diff-filter=ACMR "$local_sha"
+  else
+    # Существующая ветка: проверяем файлы в новых коммитах.
+    git diff --name-only --diff-filter=ACMR "$remote_sha" "$local_sha"
+  fi
+done | sh "$check"

@@ -333,3 +333,21 @@ python scripts/replay_scenario.py --mock
 ```bash
 python -m pytest -q tests
 ```
+
+### Git-хуки (`.husky/`)
+
+В репозитории лежат три хука:
+
+| Хук | Проверка |
+|-----|----------|
+| `pre-commit` | запрет коммитить `.env`, `.env.*`, `*.key`, `*.pem`, `secrets/` (по индексу) |
+| `pre-push` | та же проверка для файлов в пушимых коммитах |
+| `commit-msg` | Conventional Commits: `type(scope): summary` (типы `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, `style`; исключения `Merge` / `Revert`) |
+
+Чтобы хуки заработали после клонирования, один раз включите их в локальном репозитории:
+
+```bash
+git config core.hooksPath .husky
+```
+
+Общая логика проверки секретов вынесена в `.husky/check-secrets.sh`.

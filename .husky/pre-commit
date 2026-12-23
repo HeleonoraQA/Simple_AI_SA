@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Проверка индексированных файлов на секреты перед коммитом.
+set -eu
+
+git diff --cached --name-only --diff-filter=ACMR | sh "$(dirname "$0")/check-secrets.sh"
