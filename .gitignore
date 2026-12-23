@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Virtual env
+.venv/
+venv/
+
+# Local env/secrets
+.env
+.env.*
+*.key
+*.pem
+secrets/
+
+# Runtime artifacts
+out/
+
+# Local notes (excluded by request)
+REad.md
+Example How it Works.md
+Кейс11.md

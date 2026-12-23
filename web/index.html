@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Requirements Agent — SSE-монитор</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Requirements Agent</h1>
+      <p class="subtitle">SSE-стриминг и трассировка требований: цитата + char_start/char_end</p>
+    </div>
+    <div class="status-box" id="status-box" data-state="idle">
+      <span class="status-dot"></span>
+      <span id="status-text">Готов к запуску</span>
+    </div>
+  </header>
+
+  <section class="controls">
+    <label class="field">
+      <span>Вопрос агенту</span>
+      <textarea id="message" rows="2">извлеки требования из meeting_01.txt про авторизацию</textarea>
+    </label>
+    <label class="field field-small">
+      <span>request_id <em>(необязательно)</em></span>
+      <input id="request-id" type="text" placeholder="например, req_demo">
+    </label>
+    <label class="checkbox">
+      <input id="mock" type="checkbox" checked>
+      <span>mock-режим</span>
+    </label>
+    <label class="checkbox">
+      <input id="slow" type="checkbox" checked>
+      <span>замедлить стрим 2–5 с</span>
+    </label>
+    <button id="run-btn" type="button">Запустить поток</button>
+  </section>
+
+  <div class="meta-line">
+    <span>Последний <code>id:</code> <strong id="last-event-id">—</strong></span>
+    <span>Замедление: случайная пауза 2–5 с между событиями (≈36–90 секунд на прогон)</span>
+  </div>
+
+  <main class="grid">
+    <section class="panel">
+      <h2>Поток событий</h2>
+      <p class="hint">meta → tool_start → tool_end → requirements → token… → done</p>
+      <div id="event-feed" class="feed" aria-live="polite"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Ответ (токены)</h2>
+      <p class="hint">Обновляется каждый раз при событии <code>token</code></p>
+      <pre id="answer" class="answer" aria-live="polite"></pre>
+    </section>
+
+    <section class="panel">
+      <h2>Извлечённые требования</h2>
+      <p class="hint">Подсвечен фрагмент источника по <code>char_start/char_end</code></p>
+      <div id="requirements" class="requirements" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
