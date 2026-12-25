@@ -119,6 +119,9 @@ def normalize_requirement(raw: Any, index: int = 1) -> dict[str, Any]:
         },
         "priority": str(source.get("priority", "Must")).strip(),
         "status": str(source.get("status", "verified")).strip(),
+        "attributed_to": source.get("attributed_to") or None,
+        "owned_by": source.get("owned_by") or None,
+        "conflicts_with": list(source.get("conflicts_with") or []),
         "open_questions": _questions_from_items(source.get("open_questions")),
     }
 

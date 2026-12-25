@@ -21,18 +21,18 @@
   <section class="controls">
     <label class="field">
       <span>Вопрос агенту</span>
-      <textarea id="message" rows="2">извлеки требования из meeting_01.txt про авторизацию</textarea>
+      <textarea id="message" rows="2">найди требования, извлеченные из последнего источника, которые противоречат уже выявленным и подтвержденным ранее требованиям, в результате укажи точные цитаты из обоих источников, название источников и кому принадлежат цитаты</textarea>
     </label>
     <label class="field field-small">
       <span>request_id <em>(необязательно)</em></span>
       <input id="request-id" type="text" placeholder="например, req_demo">
     </label>
     <label class="checkbox">
-      <input id="mock" type="checkbox" checked>
+      <input id="mock" type="checkbox">
       <span>mock-режим</span>
     </label>
     <label class="checkbox">
-      <input id="slow" type="checkbox" checked>
+      <input id="slow" type="checkbox">
       <span>замедлить стрим 2–5 с</span>
     </label>
     <button id="run-btn" type="button">Запустить поток</button>
@@ -43,10 +43,31 @@
     <span>Замедление: случайная пауза 2–5 с между событиями (≈36–90 секунд на прогон)</span>
   </div>
 
+  <section class="workspace">
+    <div class="workspace-head">
+      <h2>Meeting-файлы и извлечение требований</h2>
+      <span class="hint">Новый файл → извлечь требования → просмотр сохранённых требований</span>
+    </div>
+    <div class="workspace-row">
+      <label class="field">
+        <span>Добавить новый файл (.txt / .md)</span>
+        <input id="upload-file" type="file" accept=".txt,.md,text/plain">
+      </label>
+      <button id="upload-btn" type="button">Добавить файл</button>
+      <label class="field">
+        <span>Источник</span>
+        <select id="source-select"></select>
+      </label>
+      <button id="extract-btn" type="button">Извлечь требования</button>
+      <button id="view-btn" type="button" class="secondary">Просмотр извлечённых требований</button>
+    </div>
+    <p class="hint" id="source-info">Источники загружаются из каталога sources/.</p>
+  </section>
+
   <main class="grid">
     <section class="panel">
       <h2>Поток событий</h2>
-      <p class="hint">meta → tool_start → tool_end → requirements → token… → done</p>
+      <p class="hint">meta → conflicts → requirements → token… → done</p>
       <div id="event-feed" class="feed" aria-live="polite"></div>
     </section>
 
@@ -57,9 +78,17 @@
     </section>
 
     <section class="panel">
-      <h2>Извлечённые требования</h2>
+      <h2>Требования из потока</h2>
       <p class="hint">Подсвечен фрагмент источника по <code>char_start/char_end</code></p>
       <div id="requirements" class="requirements" aria-live="polite"></div>
+    </section>
+
+    <section class="panel full-width">
+      <h2>Сохранённые извлечённые требования</h2>
+      <p class="hint">Все подтверждённые требования из графа памяти (<code>GET /requirements</code>)</p>
+      <div id="stored-requirements" class="requirements" aria-live="polite">
+        <p class="empty">Нажмите «Просмотр извлечённых требований» или извлеките требования из источника.</p>
+      </div>
     </section>
   </main>
 

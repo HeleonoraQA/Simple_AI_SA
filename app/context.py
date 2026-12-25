@@ -100,7 +100,13 @@ def list_sources(sources_dir: Path | None = None) -> dict[str, Any]:
     for name in list_source_ids(base):
         path = base / name
         stat = path.stat()
-        sources.append({"source_id": name, "size_bytes": stat.st_size})
+        sources.append(
+            {
+                "source_id": name,
+                "size_bytes": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+            }
+        )
     return {"sources": sources}
 
 

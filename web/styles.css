@@ -71,7 +71,7 @@ h1 { margin: 0; font-size: 22px; }
 .field > span { color: var(--muted); font-size: 12px; }
 .field em { font-style: normal; opacity: 0.7; }
 
-textarea, input[type="text"] {
+textarea, input[type="text"], select {
   width: 100%;
   resize: vertical;
   padding: 10px 12px;
@@ -82,7 +82,17 @@ textarea, input[type="text"] {
   font: inherit;
 }
 
-textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type="file"] {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .checkbox {
   display: flex;
@@ -105,7 +115,44 @@ button {
   cursor: pointer;
 }
 
+button.secondary {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.workspace {
+  margin: 16px 24px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.workspace-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.workspace-head h2 { margin: 0; font-size: 16px; }
+
+.workspace-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.5fr) auto minmax(200px, 1fr) auto auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.workspace-row button { white-space: nowrap; }
+#source-info { margin: 10px 0 0; }
+.full-width { grid-column: 1 / -1; }
+.full-width .requirements { max-height: 55vh; }
 
 .meta-line {
   display: flex;
@@ -261,5 +308,5 @@ code { font-family: ui-monospace, Consolas, monospace; color: var(--accent); }
 
 @media (max-width: 1100px) {
   .grid { grid-template-columns: 1fr; }
-  .controls { grid-template-columns: 1fr 1fr; }
+  .controls, .workspace-row { grid-template-columns: 1fr 1fr; }
 }

@@ -187,6 +187,18 @@ def write_requirements_document(
     return json_path, md_path
 
 
+def write_conflicts(
+    request_id: str, conflicts_payload: dict[str, Any], out_dir: Path | None = None
+) -> Path:
+    """Записывает противоречия (обе цитаты, источники, атрибуция) в conflicts.json."""
+    path = artifacts_dir(request_id, out_dir) / "conflicts.json"
+    path.write_text(
+        json.dumps(conflicts_payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def utc_now() -> str:
     """Возвращает текущее время в ISO 8601 UTC."""
     return datetime.now(timezone.utc).isoformat()

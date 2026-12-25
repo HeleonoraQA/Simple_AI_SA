@@ -9,6 +9,13 @@
   const statusText = $("status-text");
   const lastIdEl = $("last-event-id");
   const runBtn = $("run-btn");
+  const uploadFileEl = $("upload-file");
+  const uploadBtn = $("upload-btn");
+  const sourceSelect = $("source-select");
+  const extractBtn = $("extract-btn");
+  const viewBtn = $("view-btn");
+  const sourceInfoEl = $("source-info");
+  const storedRequirementsEl = $("stored-requirements");
 
   // Локальное состояние одного прогона: аргументы инструментов и текст источников.
   const toolArgs = new Map();
@@ -42,6 +49,10 @@
     if (placeholder) placeholder.remove();
   }
 
+  function setEmpty(container, text) {
+    container.innerHTML = `<p class="empty">${escapeHtml(text)}</p>`;
+  }
+
   function summarize(name, data) {
     const d = data && typeof data === "object" ? data : {};
     switch (name) {
@@ -65,6 +76,8 @@
       }
       case "requirements":
         return `получено требований: ${(d.requirements ?? []).length}`;
+      case "conflicts":
+        return `последний источник: ${d.latest_source_id ?? "—"} · противоречий: ${(d.conflicts ?? []).length}`;
       case "token":
         return `+${(d.delta ?? "").length} символов · ${(d.delta ?? "").slice(0, 60)}`;
       case "comment":
@@ -156,8 +169,8 @@
     }
   }
 
-  function renderRequirement(req) {
-    clearPlaceholder(requirementsEl);
+  function renderRequirement(req, container = requirementsEl) {
+    clearPlaceholder(container);
 
     const card = document.createElement("article");
     card.className = "req-card";
@@ -174,24 +187,56 @@
       })
       .join("");
 
+    const story = [us.role, us.goal, us.value].some(Boolean)
+      ? `<div><b>User story:</b> Как ${escapeHtml(us.role)}, я хочу ${escapeHtml(us.goal)}, чтобы ${escapeHtml(us.value)}.</div>`
+      : "";
+    const criteria = [ac.given, ac.when, ac.then].some(Boolean)
+      ? `<ul>` +
+        (ac.given ? `<li><b>Given</b> ${escapeHtml(ac.given)}</li>` : "") +
+        (ac.when ? `<li><b>When</b> ${escapeHtml(ac.when)}</li>` : "") +
+        (ac.then ? `<li><b>Then</b> ${escapeHtml(ac.then)}</li>` : "") +
+        `</ul>`
+      : "";
+
     card.innerHTML =
       `<h3>${escapeHtml(req.id)} — ${escapeHtml(req.title)}</h3>` +
       `<div class="req-meta">` +
       `<span class="chip">приоритет: ${escapeHtml(req.priority)}</span>` +
       `<span class="chip">статус: ${escapeHtml(req.status)}</span>` +
       `<span class="chip ${verified ? "ok" : "bad"}">verify: ${escapeHtml(trace.verification)}</span>` +
+      (req.attributed_to ? `<span class="chip">автор: ${escapeHtml(req.attributed_to)}</span>` : "") +
+      (req.owned_by ? `<span class="chip">ответственный: ${escapeHtml(req.owned_by)}</span>` : "") +
       `</div>` +
-      `<div><b>User story:</b> Как ${escapeHtml(us.role)}, я хочу ${escapeHtml(us.goal)}, чтобы ${escapeHtml(us.value)}.</div>` +
-      `<ul>` +
-      `<li><b>Given</b> ${escapeHtml(ac.given)}</li>` +
-      `<li><b>When</b> ${escapeHtml(ac.when)}</li>` +
-      `<li><b>Then</b> ${escapeHtml(ac.then)}</li>` +
-      `</ul>` +
+      story +
+      criteria +
       (questions ? `<div><b>Открытые вопросы:</b><ul>${questions}</ul></div>` : "");
 
-    requirementsEl.appendChild(card);
-    requirementsEl.scrollTop = requirementsEl.scrollHeight;
+    container.appendChild(card);
+    container.scrollTop = container.scrollHeight;
     void attachSourceExcerpt(card, trace);
+  }
+
+  function renderConflict(item, container = requirementsEl) {
+    clearPlaceholder(container);
+
+    const card = document.createElement("article");
+    card.className = "req-card";
+    const renderSide = (side, label) =>
+      `<div><b>${label}:</b> ${escapeHtml(side.source_id)} ` +
+      `[${escapeHtml(side.char_start)}..${escapeHtml(side.char_end)}]` +
+      ` · <b>кому принадлежит:</b> ${escapeHtml(side.attributed_to ?? "автор не указан")}` +
+      `<div class="quote">«${escapeHtml(side.quote)}»</div></div>`;
+
+    card.innerHTML =
+      `<h3>Противоречие — ${escapeHtml(item.reason)}</h3>` +
+      `<div class="req-meta"><span class="chip bad">verify: OK (обе стороны)</span></div>` +
+      renderSide(item.new, "Последний источник") +
+      renderSide(item.old, "Ранее подтверждённое требование");
+
+    container.appendChild(card);
+    container.scrollTop = container.scrollHeight;
+    void attachSourceExcerpt(card, item.new);
+    void attachSourceExcerpt(card, item.old);
   }
 
   function dispatch(name, data, eventId) {
@@ -209,6 +254,9 @@
     } else if (name === "requirements") {
       (d.requirements ?? []).forEach(renderRequirement);
       setStatus(`Требований получено: ${(d.requirements ?? []).length}`, "work");
+    } else if (name === "conflicts") {
+      (d.conflicts ?? []).forEach(renderConflict);
+      setStatus(`Противоречий найдено: ${(d.conflicts ?? []).length}`, "work");
     } else if (name === "error") {
       setStatus(`Ошибка: ${d.message ?? ""}`, "error");
     } else if (name === "done") {
@@ -345,6 +393,123 @@
     }
   }
 
+  async function refreshSources(selected) {
+    const response = await fetch("/sources");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const items = data.sources ?? [];
+    sourceSelect.innerHTML = "";
+    for (const item of items) {
+      const option = document.createElement("option");
+      option.value = item.source_id;
+      option.textContent = `${item.source_id} (${item.size_bytes} байт)`;
+      sourceSelect.appendChild(option);
+    }
+    if (selected && items.some((item) => item.source_id === selected)) {
+      sourceSelect.value = selected;
+    }
+    sourceInfoEl.textContent = items.length
+      ? `Файлов в sources/: ${items.length}. Выберите источник и нажмите «Извлечь требования».`
+      : "Каталог sources/ пуст — добавьте файл meeting.";
+    return items;
+  }
+
+  async function uploadFile() {
+    const file = uploadFileEl.files?.[0];
+    if (!file) {
+      setStatus("Выберите файл meeting (.txt или .md)", "error");
+      return;
+    }
+    uploadBtn.disabled = true;
+    setStatus(`Загрузка ${file.name}…`, "work");
+    try {
+      const content = await file.text();
+      let response = await fetch("/sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_id: file.name, content, overwrite: false }),
+      });
+      if (response.status === 409 && window.confirm(`Файл ${file.name} уже существует. Перезаписать?`)) {
+        response = await fetch("/sources", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source_id: file.name, content, overwrite: true }),
+        });
+      }
+      const body = await response.json();
+      if (!response.ok) {
+        setStatus(`Ошибка загрузки: ${body.detail ?? response.status}`, "error");
+        return;
+      }
+      sourceCache.clear();
+      await refreshSources(body.source_id);
+      sourceInfoEl.textContent =
+        `Добавлен ${body.source_id} (${body.size_bytes} байт) · последний источник: ${body.latest_source_id}`;
+      setStatus(`Файл добавлен: ${body.source_id}`, "done");
+      uploadFileEl.value = "";
+    } catch (error) {
+      setStatus(`Ошибка загрузки: ${error.message}`, "error");
+    } finally {
+      uploadBtn.disabled = false;
+    }
+  }
+
+  async function extractRequirements() {
+    const sourceId = sourceSelect.value;
+    if (!sourceId) {
+      setStatus("Выберите источник для извлечения требований", "error");
+      return;
+    }
+    extractBtn.disabled = true;
+    setEmpty(storedRequirementsEl, `Извлечение требований из ${sourceId}…`);
+    setStatus(`Извлечение требований из ${sourceId}…`, "work");
+    try {
+      const response = await fetch(`/sources/${encodeURIComponent(sourceId)}/extract`, { method: "POST" });
+      const body = await response.json();
+      if (!response.ok) {
+        setEmpty(storedRequirementsEl, "Не удалось извлечь требования.");
+        setStatus(`Ошибка извлечения: ${body.detail ?? response.status}`, "error");
+        return;
+      }
+      sourceCache.clear();
+      setEmpty(storedRequirementsEl, "");
+      const items = body.requirements ?? [];
+      items.forEach((req) => renderRequirement(req, storedRequirementsEl));
+      if (!items.length) setEmpty(storedRequirementsEl, "В источнике не найдено подтверждённых реплик.");
+      sourceInfoEl.textContent = `Из ${sourceId} извлечено и сохранено требований: ${items.length}.`;
+      setStatus(`Извлечено требований: ${items.length}`, "done");
+    } catch (error) {
+      setStatus(`Ошибка извлечения: ${error.message}`, "error");
+    } finally {
+      extractBtn.disabled = false;
+    }
+  }
+
+  async function viewStoredRequirements() {
+    viewBtn.disabled = true;
+    setStatus("Загрузка сохранённых требований…", "work");
+    try {
+      const response = await fetch("/requirements");
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail ?? `HTTP ${response.status}`);
+      const items = body.requirements ?? [];
+      setEmpty(storedRequirementsEl, "");
+      items.forEach((req) => renderRequirement(req, storedRequirementsEl));
+      if (!items.length) setEmpty(storedRequirementsEl, "Сохранённых требований пока нет — извлеките их из источника.");
+      setStatus(`Сохранённых требований: ${items.length}`, "done");
+    } catch (error) {
+      setStatus(`Ошибка просмотра: ${error.message}`, "error");
+    } finally {
+      viewBtn.disabled = false;
+    }
+  }
+
+  uploadBtn.addEventListener("click", uploadFile);
+  extractBtn.addEventListener("click", extractRequirements);
+  viewBtn.addEventListener("click", viewStoredRequirements);
+  void refreshSources().catch((error) => {
+    sourceInfoEl.textContent = `Не удалось загрузить список источников: ${error.message}`;
+  });
   runBtn.addEventListener("click", run);
   reset();
 })();

@@ -89,6 +89,28 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_conflicts",
+            "description": (
+                "Находит требования из последнего источника, противоречащие ранее "
+                "подтверждённым требованиям. Возвращает дословные цитаты обеих сторон, "
+                "названия источников и атрибуцию. Все цитаты повторно проходят verify_exact_quote."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "latest_source_id": {
+                        "type": "string",
+                        "description": "Опционально: явно задать последний источник; по умолчанию по mtime_ns",
+                    }
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -112,7 +134,10 @@ SYSTEM_PROMPT = (
     "not_found — не включай это требование в итоговый документ. " 
     "Если ERROR whitespace_mismatch — скопируй цитату в точном виде и проверь снова. " 
     "Запрещено додумывать требования, которых нет в источниках. " 
-    "В ответе указывай трассировку: source_id, char_start/char_end, дословную цитату."
+    "Векторный/лексический поиск и графовая память дают только кандидатов; " 
+    "факт требования и противоречия подтверждаются исключительно через verify_exact_quote " 
+    "в обеих сторонах. В ответе указывай трассировку: source_id, char_start/char_end, " 
+    "дословную цитату и автора реплики (если он указан в источнике)."
 )
 
 
@@ -185,7 +210,13 @@ def _tool_read_source(source_id: str, start: int = 0, max_chars: int = 4000,
     return read_source(source_id, start=start, max_chars=max_chars, sources_dir=sources_dir)
 
 
-def execute_tool(name: str, arguments: dict[str, Any], *, sources_dir: Path | None = None) -> dict[str, Any]:
+def execute_tool(
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    sources_dir: Path | None = None,
+    memory: Any = None,
+) -> dict[str, Any]:
     """Выполняет инструмент по имени с политикой только read-only."""
     registry = {
         "list_sources": lambda args: _tool_list_sources(sources_dir),
@@ -200,6 +231,11 @@ def execute_tool(name: str, arguments: dict[str, Any], *, sources_dir: Path | No
             quote=args.get("quote", ""),
             sources_dir=sources_dir,
         ),
+        "find_conflicts": lambda args: (
+            memory.detect(args.get("latest_source_id"))
+            if memory is not None
+            else _error("execution_failed", "Память противоречий не подключена")
+        ),
     }
 
     if name not in registry:
@@ -209,6 +245,7 @@ def execute_tool(name: str, arguments: dict[str, Any], *, sources_dir: Path | No
         "list_sources": set(),
         "read_source": {"source_id", "start", "max_chars"},
         "verify_exact_quote": {"source_id", "quote"},
+        "find_conflicts": {"latest_source_id"},
     }
     if set(arguments) - allowed[name]:
         return _error("validation", "Недопустимые аргументы инструмента")
@@ -243,11 +280,19 @@ def _stream_agent_events_inner(
     mock: bool = False,
     request_id: str | None = None,
     token_delay_ms: int = 0,
+    memory: Any = None,
+    conflicts_payload: dict[str, Any] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Внутренний генератор событий без задержки между ними."""
     req_id = request_id or f"req_{uuid.uuid4().hex[:10]}"
     model_name = model or os.getenv("OPENAI_MODEL", "gpt-4o")
     yield {"event": "meta", "data": {"request_id": req_id, "model": model_name}}
+
+    if conflicts_payload is not None:
+        yield from _stream_conflicts_events(
+            conflicts_payload, req_id=req_id, token_delay_ms=token_delay_ms
+        )
+        return
 
     if mock:
         yield from _stream_mock_events(
@@ -345,7 +390,7 @@ def _stream_agent_events_inner(
             if args.get("__invalid_json__"):
                 result = _error("validation", "Аргументы инструмента не являются корректным JSON")
             else:
-                result = execute_tool(name, args, sources_dir=sources_dir)
+                result = execute_tool(name, args, sources_dir=sources_dir, memory=memory)
 
             sop = sop_decision(result)
             yield {"event": "tool_end", "data": {"request_id": req_id, "tool_call_id": tool_call_id, "name": name, "result": result, "sop": sop}}
@@ -386,6 +431,8 @@ def stream_agent_events(
     token_delay_ms: int = 0,
     event_delay_min_ms: int = 0,
     event_delay_max_ms: int = 0,
+    memory: Any = None,
+    conflicts_payload: dict[str, Any] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Генерирует события агента с настраиваемой паузой между ними.
 
@@ -400,6 +447,8 @@ def stream_agent_events(
         mock=mock,
         request_id=request_id,
         token_delay_ms=token_delay_ms,
+        memory=memory,
+        conflicts_payload=conflicts_payload,
     )
 
     low = max(0, min(event_delay_min_ms, event_delay_max_ms))
@@ -422,6 +471,47 @@ def _extract_user_text(messages: list[dict[str, Any]]) -> str:
     return ""
 
 
+def _format_conflicts_answer(payload: dict[str, Any]) -> str:
+    """Собирает ответ с точными цитатами обеих сторон без участия LLM."""
+    conflicts = payload.get("conflicts") or []
+    latest = payload.get("latest_source_id") or "—"
+    lines = [
+        "Подтверждённые противоречия (обе цитаты проверены verify_exact_quote):",
+        f"Последний источник: {latest}",
+    ]
+    if not conflicts:
+        lines.append("Противоречий с ранее подтверждёнными требованиями не найдено.")
+        return "\n".join(lines)
+
+    for index, item in enumerate(conflicts, start=1):
+        new, old = item["new"], item["old"]
+        lines.append(
+            f"{index}. {item['reason']}\n"
+            f"   Из последнего источника: {new['source_id']} "
+            f"[{new['char_start']}..{new['char_end']}]\n"
+            f"   Цитата: «{new['quote']}» — кому принадлежит: "
+            f"{new.get('attributed_to') or 'автор не указан'}\n"
+            f"   Ранее подтверждённое требование: {old['source_id']} "
+            f"[{old['char_start']}..{old['char_end']}]\n"
+            f"   Цитата: «{old['quote']}» — кому принадлежит: "
+            f"{old.get('attributed_to') or 'автор не указан'}"
+        )
+    return "\n".join(lines)
+
+
+def _stream_conflicts_events(
+    payload: dict[str, Any], *, req_id: str, token_delay_ms: int = 0
+) -> Iterator[dict[str, Any]]:
+    """Детерминированный поток подтверждённых противоречий (не требует LLM/ключа)."""
+    yield {"event": "requirements", "data": {"request_id": req_id, "requirements": []}}
+    final = _format_conflicts_answer(payload)
+    for i in range(0, len(final), 40):
+        if token_delay_ms > 0:
+            time.sleep(token_delay_ms / 1000)
+        yield {"event": "token", "data": {"request_id": req_id, "delta": final[i : i + 40]}}
+    yield {"event": "done", "data": {"request_id": req_id, "finish_reason": "stop"}}
+
+
 def _stream_mock_events(
     messages: list[dict[str, Any]],
     *,
@@ -430,7 +520,8 @@ def _stream_mock_events(
     token_delay_ms: int = 0,
 ) -> Iterator[dict[str, Any]]:
     """Детерминированный mock-стрим для воспроизводимого сценария без LLM."""
-    user_text = _extract_user_text(messages).lower()
+    raw_user_text = _extract_user_text(messages)
+    user_text = raw_user_text.lower()
     source_id = "meeting_01.txt"
     quote = "Пользователи должны проходить аутентификацию через SSO."
 
@@ -533,6 +624,8 @@ async def stream_agent(
     token_delay_ms: int = 0,
     event_delay_min_ms: int = 0,
     event_delay_max_ms: int = 0,
+    memory: Any = None,
+    conflicts_payload: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Асинхронный генератор событий агента для SSE-эндпоинта.
 
@@ -554,6 +647,8 @@ async def stream_agent(
                 token_delay_ms=token_delay_ms,
                 event_delay_min_ms=event_delay_min_ms,
                 event_delay_max_ms=event_delay_max_ms,
+                memory=memory,
+                conflicts_payload=conflicts_payload,
             ):
                 loop.call_soon_threadsafe(queue.put_nowait, event)
         finally:
