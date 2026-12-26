@@ -1,5 +1,10 @@
 # AGENTS.md
 
+## План, прогресс и документация
+- Перед началом работы изучить `docs/agents.md`, `docs/plan.md`, `docs/progress.md` и при необходимости `docs/architecture.md`.
+- Работать по правилам из `docs/agents.md`: перед задачей переводить её в `[~]` в `docs/plan.md` и `in_progress` в `docs/progress.md`, после выполнения — в `[x]`/`done` с записью в журнал `docs/progress.md` (дата, что сделано, файлы, проверка, коммит).
+- При изменении архитектуры/контрактов обновлять `docs/architecture.md` (и при необходимости `README.md`).
+
 ## Команды
 - Зависимости: `python -m pip install -r requirements.txt`
 - Проверка (единственная настроенная): `python -m pytest -q tests`
