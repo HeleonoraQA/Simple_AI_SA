@@ -15,11 +15,16 @@ from app.memory.store import MemoryStore
 def make_chunks(
     text: str,
     *,
+    source_id: str = "",
     chunk_size: int = 600,
     overlap: int = 120,
     fingerprint: str = "",
 ) -> list[dict[str, Any]]:
-    """Режет текст на перекрывающиеся чанки с ГЛОБАЛЬНЫМИ char_start/char_end."""
+    """Режет текст на перекрывающиеся чанки с ГЛОБАЛЬНЫМИ char_start/char_end.
+
+    chunk_id включает source_id, чтобы одинаковые границы фрагментов из разных
+    файлов не конфликтовали в таблице chunks (глобальный PRIMARY KEY).
+    """
     if not text:
         return []
     chunks: list[dict[str, Any]] = []
@@ -35,7 +40,7 @@ def make_chunks(
         piece = text[start:end]
         chunks.append(
             {
-                "chunk_id": f"{start}:{end}",
+                "chunk_id": f"{source_id}:{start}:{end}" if source_id else f"{start}:{end}",
                 "char_start": start,
                 "char_end": end,
                 "text": piece,
@@ -86,7 +91,7 @@ class MemoryIndexer:
 
             fingerprint = f"{stat.st_mtime_ns}:{stat.st_size}"
             text = load_source(source_id, self.sources_dir)
-            chunks = make_chunks(text, fingerprint=fingerprint)
+            chunks = make_chunks(text, source_id=source_id, fingerprint=fingerprint)
             vectors = self.embedder.embed_many([c["text"] for c in chunks])
             for chunk, vector in zip(chunks, vectors):
                 chunk["vector"] = vector

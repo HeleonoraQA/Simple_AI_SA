@@ -483,3 +483,20 @@ def memory_conflicts() -> dict[str, Any]:
                 item[key.replace("_id", "")] = node
         items.append(item)
     return {"conflicts": items}
+
+
+@app.post("/memory/reset")
+def memory_reset() -> dict[str, Any]:
+    """Очищает требования, конфликты и решения; sources/ и индекс сохраняются."""
+    store, _, _, _ = _memory_bundle()
+    cleared = store.clear_graph()
+    return {
+        "status": "OK",
+        "cleared": cleared,
+        "remaining": {
+            "nodes": store.node_count(),
+            "edges": store.edge_count(),
+            "sources": len(store.all_source_meta()),
+            "chunks": store.chunk_count(),
+        },
+    }

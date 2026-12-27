@@ -57,6 +57,7 @@ out/<request_id>/              # артефакты выполнения (OUT_DI
 | `POST /sources/{source_id}/extract` | кнопка «Извлечь требования» | `app/memory/extractor.py` + граф | нет |
 | `GET /requirements` | просмотр сохранённых требований | `GraphMemory.confirmed_quotes()` + `normalize_requirement` | нет |
 | `GET /memory/{status,requirements,conflicts}` | состояние памяти | `MemoryStore` / `GraphMemory` | нет |
+| `POST /memory/reset` | кнопка «Очистить память» | `MemoryStore.clear_graph()`: удаляет узлы/рёбра графа, сохраняет схему, индекс и `sources/` | нет |
 | `GET /sources`, `GET /sources/{source_id}` | манифест (`mtime_ns`, `size_bytes`) и текст источника | `app/context.py` | нет |
 | CLI `agent` | без `--mock` | `stream_agent_events` (LLM tool-loop) | да |
 | CLI `demo`, `verify` | — | `verify_exact_quote` | нет |
@@ -239,7 +240,10 @@ data: {"request_id":"...","finish_reason":"stop"}
 реплики → `infer_owner()` → `normalize_requirement()` → `GraphMemory.commit_requirement()`.
 
 Служебные эндпоинты: `GET /memory/status`, `GET /memory/requirements`,
-`GET /memory/conflicts`, `GET /requirements`. База по умолчанию `OUT_DIR/memory.sqlite`,
+`GET /memory/conflicts`, `POST /memory/reset`, `GET /requirements`. `POST /memory/reset`
+удаляет узлы и рёбра графа (требования, цитаты, конфликты, решения и связанные
+сущности), не затрагивая схему БД, `source_meta`, чанки/FTS и файлы `sources/`.
+База по умолчанию `OUT_DIR/memory.sqlite`,
 переопределяется `MEMORY_DB`. Интерфейсы `MemoryStore`/`Embedder` позволяют заменить
 SQLite-бэкенд на Qdrant + Neo4j без изменения агента.
 
@@ -291,7 +295,10 @@ SQLite-бэкенд на Qdrant + Neo4j без изменения агента.
     (только `.txt`/`.md`, без путей и `.env`/`.key`/`.pem`/`secrets`), запись в `sources/`,
     сброс `SOURCE_CACHE`, `indexer.sync()`;
   - «Извлечь требования» → `POST /sources/{source_id}/extract` (LLM не нужен);
-  - «Просмотр извлечённых требований» → `GET /requirements`.
+  - «Просмотр извлечённых требований» → `GET /requirements`;
+  - «Очистить память» → `POST /memory/reset` (с подтверждением): удаляет требования,
+    конфликты и решения из графа, `sources/` и индекс остаются; затем можно заново
+    извлечь требования.
 - **Поток:** `POST /chat/stream` через `fetch` + `response.body.getReader()`, разбор
   SSE-кадров по мере поступления, `event:` в ленте, `token.delta` в области «Ответ».
 - **Карточки:** `requirements` — требования с подсветкой `char_start…char_end` и сверкой

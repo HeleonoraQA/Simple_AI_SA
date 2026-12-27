@@ -5,11 +5,11 @@
 
 ## Текущий статус
 
-- **Дата обновления:** 2026-12-26
-- **Состояние:** базовый контур реализован; задачи целевого цикла Reason → Act → Observe,
-  роутинга моделей, fallback/лимитов и защиты от отказов из `docs/plan.md` ещё не
-  начаты (кроме выполненного анализа зазоров и проектирования плана).
-- **Проверка:** `python -m pytest -q tests` → **28 passed**; `compileall` без ошибок.
+- **Дата обновления:** 2026-12-27
+- **Состояние:** базовый контур реализован; добавлена очистка памяти по кнопке (T19).
+  Задачи целевого цикла Reason → Act → Observe, роутинга моделей, fallback/лимитов и
+  защиты от отказов из `docs/plan.md` (T1–T18) ещё не начаты.
+- **Проверка:** `python -m pytest -q tests` → **30 passed**; `compileall` без ошибок.
 
 ## Сводка по задачам плана
 
@@ -33,6 +33,7 @@
 | T16 | Роутинг моделей по этапам | `[ ]` не начато |
 | T17 | Fallback, лимиты и частичный результат | `[ ]` не начато |
 | T18 | Защита от отказов: дополнительные меры | `[ ]` не начато |
+| T19 | Кнопка очистки памяти в веб-клиенте | `[x]` выполнено |
 
 ## Что выполнено на текущий момент
 
@@ -41,7 +42,8 @@
 - **HTTP/SSE-сервер (`app/server.py`):** `/`, `/health`, `/sources`,
   `POST /sources`, `GET /sources/{source_id}`, `POST /sources/{source_id}/extract`,
   `GET /requirements`, `/chat/stream` (SSE с `id: <request_id>:<seq>`, replay по
-  `Last-Event-ID`, heartbeat `: ping`), `/chat`, `/memory/{status,requirements,conflicts}`.
+  `Last-Event-ID`, heartbeat `: ping`), `/chat`, `/memory/{status,requirements,conflicts}`,
+  `POST /memory/reset` (очистка графа без изменения `sources/` и индекса).
 - **Агент (`app/agent_core.py`):** инструменты `list_sources`, `read_source`,
   `verify_exact_quote`, `find_conflicts`; Policy Engine (только read-only инструменты);
   SOP реакции на результат проверки; LLM tool-loop до 6 итераций; mock-режим;
@@ -67,7 +69,9 @@
   (рендер по `context/template.md`), `events.jsonl`, `report.json`, `conflicts.json`;
   `normalize_requirement`, `build_requirements_from_text`.
 - **Веб-клиент (`web/`):** блок «Meeting-файлы и извлечение требований» — кнопки
-  «Добавить файл», «Извлечь требования», «Просмотр извлечённых требований»; карточки
+  «Добавить файл», «Извлечь требования», «Просмотр извлечённых требований»,
+  «Очистить память» (с подтверждением; удаляет требования, конфликты и решения,
+  сохраняя `sources/` и индекс); карточки
   требований с трассировкой, автором/ответственным и подсветкой фрагмента; рендер
   конфликтов; чекбоксы mock/замедления по умолчанию сняты.
 - **Безопасность загрузки:** `POST /sources` принимает только `.txt`/`.md` без путей,
@@ -77,7 +81,7 @@
 ### Тесты и проверки
 
 - `tests/test_stream_scenario.py`, `tests/test_conflicts.py`,
-  `tests/test_sources_ui_api.py` — всего **28 passed**.
+  `tests/test_sources_ui_api.py` — всего **30 passed**.
 - `python -m compileall -q app tests web` — без ошибок.
 - Коммиты в `main` (синхронизировано с `origin`):
   - `f404706 feat(memory): add hybrid search and graph storage`
@@ -121,3 +125,5 @@
 | 2026-12-26 | T16 | Добавлена задача роутинга моделей по этапам: таблица «этап → модель», каскады, эскалация, fallback, кэширование, наблюдаемость и критерии приёмки | — |
 | 2026-12-26 | T17 | Добавлена задача fallback, лимитов и частичного результата: политика fallback (пробелы, `unchecked`, нечитаемые и конфиденциальные источники), лимиты источников/итераций/токенов/времени/стоимости, защита от dead loop и контракт частичного результата | — |
 | 2026-12-26 | T18 | Добавлена задача защиты от отказов: семантический grounding, валидация вывода LLM, prompt injection, изменение источника, надёжность чанкинга, backoff/очередь/circuit breaker, fail-closed конфиденциальность, качество входных данных и наблюдаемость отказов | — |
+| 2026-12-27 | — | Исправлен `chunk_id`: добавлен `source_id`, чтобы одинаковые границы чанков из разных файлов не конфликтовали в SQLite; добавлена очистка legacy-чанков и изоляция тестовых источников | `app/memory/indexer.py`, `app/memory/store.py`, `tests/test_conflicts.py`; pytest 29 passed |
+| 2026-12-27 | T19 | Добавлена очистка памяти: `MemoryStore.clear_graph()`, `POST /memory/reset`, кнопка «Очистить память» в веб-клиенте; удаляются узлы/рёбра графа, `sources/`, `source_meta` и индекс сохраняются | `app/memory/store.py`, `app/server.py`, `web/index.html`, `web/app.js`, `web/styles.css`, `tests/test_sources_ui_api.py`; pytest 30 passed |

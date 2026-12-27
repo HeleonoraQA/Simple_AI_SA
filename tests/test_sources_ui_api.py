@@ -77,6 +77,68 @@ def test_upload_extract_and_view_requirements(tmp_path, monkeypatch) -> None:
     assert len(client.get("/requirements").json()["requirements"]) == 3
 
 
+def test_reset_memory_clears_requirements_conflicts_and_decisions(tmp_path, monkeypatch) -> None:
+    """Кнопка очистки удаляет граф (требования/конфликты/решения), не трогая sources/ и индекс."""
+    client, sources = _setup(tmp_path, monkeypatch)
+    import app.server as server
+
+    first = "[10:00] Иван (PM): Сессию proposing хранить 30 минут бездействия.\n"
+    second = "[10:05] Иван (PM): Сессию proposing хранить 12 часов бездействия.\n"
+    for name, content in (("meeting_01.txt", first), ("meeting_02.txt", second)):
+        assert client.post(
+            "/sources", json={"source_id": name, "content": content}
+        ).status_code == 200
+        assert client.post(f"/sources/{name}/extract").status_code == 200
+
+    store, _, graph, _ = server._memory_bundle()
+    quotes = graph.confirmed_quotes()
+    old = next(q for q in quotes if q["source_id"] == "meeting_01.txt")
+    new = next(q for q in quotes if q["source_id"] == "meeting_02.txt")
+    conflict = graph.record_conflict(new, old, reason="Разные значения таймаута", score=1.0)
+    graph.record_decision(
+        conflict,
+        description="Оставить 30 минут",
+        chosen=old,
+        rejected=new,
+        decided_by="Мария (Security)",
+    )
+
+    before = client.get("/memory/status").json()
+    assert before["nodes"] > 0 and before["edges"] > 0
+    assert before["chunks"] > 0
+    assert len(client.get("/requirements").json()["requirements"]) == 2
+    assert len(client.get("/memory/conflicts").json()["conflicts"]) == 1
+    assert len(store.nodes_by_kind("Decision")) == 1
+
+    reset = client.post("/memory/reset")
+    assert reset.status_code == 200
+    body = reset.json()
+    assert body["status"] == "OK"
+    assert body["cleared"]["nodes"] == before["nodes"]
+    assert body["cleared"]["edges"] == before["edges"]
+    assert body["remaining"]["nodes"] == 0
+    assert body["remaining"]["edges"] == 0
+    assert body["remaining"]["sources"] == 2
+    assert body["remaining"]["chunks"] == before["chunks"]
+
+    assert client.get("/requirements").json()["requirements"] == []
+    assert client.get("/memory/conflicts").json()["conflicts"] == []
+    assert client.get("/memory/requirements").json()["requirements"] == []
+    assert store.nodes_by_kind("Decision") == []
+    # sources/ не изменён, индекс и source_meta сохранены.
+    assert (sources / "meeting_01.txt").read_text(encoding="utf-8") == first
+    assert (sources / "meeting_02.txt").read_text(encoding="utf-8") == second
+    assert {item["source_id"] for item in client.get("/memory/status").json()["sources"]} == {
+        "meeting_01.txt",
+        "meeting_02.txt",
+    }
+
+    # После очистки требования снова извлекаются из того же источника.
+    extracted = client.post("/sources/meeting_01.txt/extract").json()["requirements"]
+    assert len(extracted) == 1
+    assert len(client.get("/requirements").json()["requirements"]) == 1
+
+
 def test_upload_validation_and_overwrite_invalidates_cache(tmp_path, monkeypatch) -> None:
     """Запрещены Path Traversal и секретные имена; перезапись обновляет кэш источника."""
     client, sources = _setup(tmp_path, monkeypatch)

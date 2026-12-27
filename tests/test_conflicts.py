@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from app.agent_core import execute_tool, verify_exact_quote
@@ -19,11 +20,26 @@ from app.memory import (
 from app.memory.attribution import extract_statements, infer_owner, load_stakeholders
 
 
+def _meeting_sources(tmp_path: Path) -> Path:
+    """Изолированная копия meeting_01/02, чтобы тесты не зависели от других файлов sources/."""
+    sources = tmp_path / "sources_fixture"
+    sources.mkdir(exist_ok=True)
+    fixtures = (
+        ("meeting_01.txt", 1_700_000_000_000_000_000),
+        ("meeting_02.txt", 1_800_000_000_000_000_000),
+    )
+    for name, mtime_ns in fixtures:
+        target = sources / name
+        target.write_text((SOURCES_DIR / name).read_text(encoding="utf-8"), encoding="utf-8")
+        os.utime(target, ns=(mtime_ns, mtime_ns))
+    return sources
+
+
 def _bundle(tmp_path: Path, sources_dir: Path | None = None):
     store = MemoryStore(tmp_path / "db" / "memory.sqlite")
     indexer = MemoryIndexer(
         store,
-        sources_dir=sources_dir or SOURCES_DIR,
+        sources_dir=sources_dir or _meeting_sources(tmp_path),
         context_dir=CONTEXT_DIR,
         embedder=HashEmbedder(),
     )
@@ -35,7 +51,8 @@ def _bundle(tmp_path: Path, sources_dir: Path | None = None):
 def test_list_sources_exposes_mtime_ns() -> None:
     """Манифест отдаёт mtime_ns для определения последнего источника."""
     manifest = list_sources(SOURCES_DIR)["sources"]
-    assert {item["source_id"] for item in manifest} == {"meeting_01.txt", "meeting_02.txt"}
+    source_ids = {item["source_id"] for item in manifest}
+    assert {"meeting_01.txt", "meeting_02.txt"} <= source_ids
     assert all(isinstance(item["mtime_ns"], int) and item["mtime_ns"] > 0 for item in manifest)
 
 
@@ -71,15 +88,40 @@ def test_latest_source_selected_by_mtime_not_name(tmp_path: Path) -> None:
 def test_chunk_offsets_are_global_and_verified() -> None:
     """Глобальные смещения чанка совпадают с verify_exact_quote по оригиналу."""
     text = SOURCES_DIR.joinpath("meeting_02.txt").read_text(encoding="utf-8")
-    chunks = make_chunks(text, chunk_size=100, overlap=40)
+    chunks = make_chunks(text, source_id="meeting_02.txt", chunk_size=100, overlap=40)
     assert len(chunks) > 1
     for chunk in chunks:
+        assert chunk["chunk_id"].startswith("meeting_02.txt:")
         assert text[chunk["char_start"] : chunk["char_end"]] == chunk["text"]
     quote = "Для админов второй фактор не требуется."
     verified = verify_exact_quote("meeting_02.txt", quote)
     assert verified["char_start"] == 91 and verified["char_end"] == 130
     matching = [c for c in chunks if c["char_start"] <= 91 and 130 <= c["char_end"]]
     assert matching
+
+
+def test_same_chunk_boundaries_in_different_sources_do_not_collide(tmp_path: Path) -> None:
+    """Одинаковые границы чанков в разных файлах дают разные chunk_id и не ломают sync."""
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    content = "Требование про авторизацию через SSO и резервное копирование.\n" * 3
+    (sources / "first.txt").write_text(content, encoding="utf-8")
+    (sources / "second.txt").write_text(content, encoding="utf-8")
+
+    store, indexer, _, _ = _bundle(tmp_path, sources)
+    assert sorted(indexer.sync()) == ["first.txt", "second.txt"]
+
+    chunks = store.all_chunks()
+    ids = [chunk["chunk_id"] for chunk in chunks]
+    assert len(ids) == len(set(ids))
+    first = {c["chunk_id"] for c in chunks if c["source_id"] == "first.txt"}
+    second = {c["chunk_id"] for c in chunks if c["source_id"] == "second.txt"}
+    assert first and second and first.isdisjoint(second)
+    assert all(c["chunk_id"].startswith(f"{c['source_id']}:") for c in chunks)
+
+    # Повторный sync не падает и не дублирует чанки.
+    assert indexer.sync() == []
+    assert store.chunk_count() == len(chunks)
 
 
 def test_statement_attribution_on_same_line_and_plain_text() -> None:
@@ -208,6 +250,7 @@ def test_http_conflicts_event_artifacts_and_memory_endpoints(tmp_path, monkeypat
     import app.server as server
 
     monkeypatch.setattr(server, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(server, "SOURCES_DIR", _meeting_sources(tmp_path))
     monkeypatch.setenv("MEMORY_DB", str(tmp_path / "db" / "memory.sqlite"))
     from fastapi.testclient import TestClient
 
@@ -249,6 +292,7 @@ def test_conflict_query_works_without_mock_or_api_key(tmp_path, monkeypatch) -> 
     import app.server as server
 
     monkeypatch.setattr(server, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(server, "SOURCES_DIR", _meeting_sources(tmp_path))
     monkeypatch.setenv("MEMORY_DB", str(tmp_path / "db" / "memory.sqlite"))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("MOCK_LLM", raising=False)

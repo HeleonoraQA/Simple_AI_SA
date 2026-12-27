@@ -14,6 +14,7 @@
   const sourceSelect = $("source-select");
   const extractBtn = $("extract-btn");
   const viewBtn = $("view-btn");
+  const resetMemoryBtn = $("reset-memory-btn");
   const sourceInfoEl = $("source-info");
   const storedRequirementsEl = $("stored-requirements");
 
@@ -504,9 +505,37 @@
     }
   }
 
+  async function resetMemory() {
+    if (!window.confirm(
+      "Удалить из памяти все требования, конфликты и решения по ним? Файлы в sources/ останутся без изменений."
+    )) {
+      return;
+    }
+    resetMemoryBtn.disabled = true;
+    setStatus("Очистка памяти…", "work");
+    try {
+      const response = await fetch("/memory/reset", { method: "POST" });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail ?? `HTTP ${response.status}`);
+      setEmpty(storedRequirementsEl, "Память очищена — извлеките требования из источников заново.");
+      setEmpty(requirementsEl, "Требования появятся после события requirements.");
+      const cleared = body.cleared ?? {};
+      const remaining = body.remaining ?? {};
+      sourceInfoEl.textContent =
+        `Память очищена: удалено узлов ${cleared.nodes ?? 0}, рёбер ${cleared.edges ?? 0}. ` +
+        `Файлы sources/ сохранены (${remaining.sources ?? "—"}).`;
+      setStatus("Память очищена", "done");
+    } catch (error) {
+      setStatus(`Ошибка очистки: ${error.message}`, "error");
+    } finally {
+      resetMemoryBtn.disabled = false;
+    }
+  }
+
   uploadBtn.addEventListener("click", uploadFile);
   extractBtn.addEventListener("click", extractRequirements);
   viewBtn.addEventListener("click", viewStoredRequirements);
+  resetMemoryBtn.addEventListener("click", resetMemory);
   void refreshSources().catch((error) => {
     sourceInfoEl.textContent = `Не удалось загрузить список источников: ${error.message}`;
   });

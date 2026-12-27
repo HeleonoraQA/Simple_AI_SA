@@ -121,6 +121,12 @@ button.secondary {
   border: 1px solid var(--border);
 }
 
+button.danger {
+  background: #7f1d1d;
+  color: #fee2e2;
+  border: 1px solid #b91c1c;
+}
+
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .workspace {
@@ -144,7 +150,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .workspace-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1.5fr) auto minmax(200px, 1fr) auto auto;
+  grid-template-columns: minmax(220px, 1.5fr) auto minmax(200px, 1fr) auto auto auto;
   gap: 10px;
   align-items: end;
 }

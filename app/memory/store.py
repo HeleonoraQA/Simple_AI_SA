@@ -90,6 +90,23 @@ class MemoryStore:
         self.db_path = Path(db_path or os.getenv("MEMORY_DB", str(DEFAULT_DB)))
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._connect().executescript(SCHEMA).close()
+        self._drop_legacy_chunks()
+
+    def _drop_legacy_chunks(self) -> None:
+        """Удаляет производные чанки старого формата chunk_id без source_id."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT chunk_id, source_id FROM chunks").fetchall()
+            if not rows:
+                return
+            legacy = any(
+                not str(row["chunk_id"]).startswith(f"{row['source_id']}:")
+                for row in rows
+            )
+            if not legacy:
+                return
+            # Чанки и FTS — производные данные: следующий sync() переиндексирует источники.
+            conn.execute("DELETE FROM chunks_fts")
+            conn.execute("DELETE FROM chunks")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))
@@ -149,6 +166,16 @@ class MemoryStore:
             conn.execute("DELETE FROM chunks WHERE source_id = ?", (source_id,))
             conn.execute("DELETE FROM source_meta WHERE source_id = ?", (source_id,))
             conn.execute("DELETE FROM nodes WHERE kind = 'Source' AND node_id = ?", (f"source:{source_id}",))
+
+    def clear_graph(self) -> dict[str, int]:
+        """Удаляет узлы и рёбра графа: требования, конфликты и решения.
+
+        Схема БД, source_meta, чанки/FTS и файлы sources/ не затрагиваются.
+        """
+        with self._connect() as conn:
+            edges = conn.execute("DELETE FROM edges").rowcount
+            nodes = conn.execute("DELETE FROM nodes").rowcount
+        return {"nodes": int(nodes), "edges": int(edges)}
 
     # ------------------------------------------------------------------
     # Чанки и поиск
