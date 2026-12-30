@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent_core import verify_exact_quote
+from app.artifacts import utc_now
 from app.context import CONTEXT_DIR, SOURCES_DIR, load_source
 from app.memory.attribution import extract_statements, infer_owner, load_stakeholders
 from app.memory.graph import GraphMemory
@@ -31,6 +32,7 @@ def extract_requirements(
     text = load_source(source_id, src_dir)
     stakeholders = load_stakeholders(ctx_dir)
     requirements: list[dict[str, Any]] = []
+    extracted_at = utc_now()
 
     for statement in extract_statements(text):
         verified = verify_exact_quote(source_id, statement["quote"], src_dir)
@@ -46,6 +48,13 @@ def extract_requirements(
         raw = {
             "id": f"REQ-{len(requirements) + 1:03d}",
             "title": quote,
+            "statement": quote,
+            "type": "functional",
+            "domain": "other",
+            "nfr_category": None,
+            "constraint_kind": None,
+            "confidence": None,
+            "rationale": "Детерминированное извлечение: дословная реплика источника",
             "user_story": {"role": "", "goal": "", "value": ""},
             "acceptance_criteria": {"given": "", "when": "", "then": ""},
             "traceability": {
@@ -60,10 +69,18 @@ def extract_requirements(
             "attributed_to": statement["attributed_to"],
             "owned_by": infer_owner(quote, stakeholders),
             "open_questions": [],
+            "extraction": {
+                "engine": "deterministic",
+                "model": None,
+                "extracted_at": extracted_at,
+                "request_id": None,
+            },
         }
         requirement = normalize_requirement(raw)
         if graph is not None:
-            graph.commit_requirement(requirement)
+            committed = graph.commit_requirement(requirement)
+            if committed:
+                requirement = normalize_requirement(committed)
         requirements.append(requirement)
 
     return {

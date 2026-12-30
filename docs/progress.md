@@ -5,11 +5,11 @@
 
 ## Текущий статус
 
-- **Дата обновления:** 2026-12-27
-- **Состояние:** базовый контур реализован; добавлена очистка памяти по кнопке (T19).
-  Задачи целевого цикла Reason → Act → Observe, роутинга моделей, fallback/лимитов и
-  защиты от отказов из `docs/plan.md` (T1–T18) ещё не начаты.
-- **Проверка:** `python -m pytest -q tests` → **30 passed**; `compileall` без ошибок.
+- **Дата обновления:** 2026-12-30
+- **Состояние:** базовый контур реализован; добавлена очистка памяти по кнопке (T19);
+  выполнена T20 — LLM-извлечение требований-кандидатов с классификацией, просмотром,
+  редактированием и утверждением в веб-интерфейсе. Задачи T1–T18 ещё не начаты.
+- **Проверка:** `python -m pytest -q tests` → **33 passed**; `compileall` без ошибок.
 
 ## Сводка по задачам плана
 
@@ -34,14 +34,18 @@
 | T17 | Fallback, лимиты и частичный результат | `[ ]` не начато |
 | T18 | Защита от отказов: дополнительные меры | `[ ]` не начато |
 | T19 | Кнопка очистки памяти в веб-клиенте | `[x]` выполнено |
+| T20 | LLM-извлечение требований: кандидаты, классификация, просмотр и утверждение в веб-интерфейсе | `[x]` выполнено |
 
 ## Что выполнено на текущий момент
 
 ### Реализованная функциональность
 
 - **HTTP/SSE-сервер (`app/server.py`):** `/`, `/health`, `/sources`,
-  `POST /sources`, `GET /sources/{source_id}`, `POST /sources/{source_id}/extract`,
-  `GET /requirements`, `/chat/stream` (SSE с `id: <request_id>:<seq>`, replay по
+  `POST /sources`, `GET /sources/{source_id}`, `POST /sources/{source_id}/extract?engine=llm|deterministic`,
+  `GET /classification`, `GET /requirements` (фильтры статус/тип/домен/НФТ/ограничение),
+  `PATCH /requirements/{id}`, `POST /requirements/{id}/approve|reject`,
+  `POST /requirements/batch_approve`, `GET /requirements/{id}/decisions`,
+  `/chat/stream` (SSE с `id: <request_id>:<seq>`, replay по
   `Last-Event-ID`, heartbeat `: ping`), `/chat`, `/memory/{status,requirements,conflicts}`,
   `POST /memory/reset` (очистка графа без изменения `sources/` и индекса).
 - **Агент (`app/agent_core.py`):** инструменты `list_sources`, `read_source`,
@@ -59,21 +63,36 @@
   (по умолчанию) / `OpenAIEmbedder` (`MEMORY_EMBEDDER=openai`), `rrf_merge`;
   граф `nodes`/`edges` (`Source`, `Quote`, `Requirement`, `Stakeholder`, `Term`,
   `Conflict`, `Decision`; рёбра `derived_from`, `attributed_to`, `owned_by`,
-  `mentions_term`, `conflicts_with`, `supersedes`, `links`, `resolves`);
+  `mentions_term`, `conflicts_with`, `supersedes`, `links`, `resolves`, `decides`);
   `ConflictDetector` с проверкой обеих сторон через `verify_exact_quote`.
+  `Requirement` хранит классификацию, `confidence`, `rationale`, статус
+  (`needs_review/verified/approved/rejected`), `review`, `edited`, `warnings`,
+  `extraction`; `commit_candidate()` сохраняет кандидатов (без `Quote`/`derived_from`
+  для неподтверждённых), `update_requirement()`/`decide_requirement()` пишут `Decision`,
+  повторное извлечение сохраняет решения и правки.
+- **LLM-извлечение кандидатов (`app/memory/candidate_extractor.py`,
+  `app/classification.py`, `context/classification.json`):** чанкинг → вызов
+  `OpenAI()` с моделью из `.env` → строгий JSON-массив → `verify_exact_quote()` →
+  валидация классификации по справочнику → дедупликация → граф; сбои LLM и
+  невалидный JSON обрабатываются повторами/пропуском чанка, полный сбой → fallback на
+  детерминированный экстрактор.
 - **Детерминированное извлечение требований (`app/memory/extractor.py`):**
   `extract_requirements(source_id)` — каждая реплика/строка проходит
   `verify_exact_quote`, добавляется автор из транскрипта и ответственный из
   `context/stakeholders.md`, результат фиксируется в графе (`commit_requirement`).
-- **Документ и артефакты:** `requirements.json` (источник истины), `requirements.md`
-  (рендер по `context/template.md`), `events.jsonl`, `report.json`, `conflicts.json`;
+- **Документ и артефакты:** `requirements.json` (источник истины, все поля/статусы),
+  `requirements.md` (рендер по `context/template.md` со всеми статусами и
+  классификацией), `events.jsonl`, `report.json`, `conflicts.json`; артефакты
+  извлечения `OUT_DIR/extract_<id>/requirements.{json,md}`;
   `normalize_requirement`, `build_requirements_from_text`.
-- **Веб-клиент (`web/`):** блок «Meeting-файлы и извлечение требований» — кнопки
-  «Добавить файл», «Извлечь требования», «Просмотр извлечённых требований»,
-  «Очистить память» (с подтверждением; удаляет требования, конфликты и решения,
-  сохраняя `sources/` и индекс); карточки
-  требований с трассировкой, автором/ответственным и подсветкой фрагмента; рендер
-  конфликтов; чекбоксы mock/замедления по умолчанию сняты.
+- **Веб-клиент (`web/`):** одна рабочая область «Meeting-файлы и извлечение требований» —
+  кнопки «Добавить файл», «Извлечь требования (LLM)», «Извлечь (детерм.)»,
+  «Просмотр извлеченных требований», «Очистить память» (с подтверждением; удаляет
+  требования, конфликты и решения, сохраняя `sources/` и индекс); раздел
+  «Извлечённые требования»: счётчик `Утверждено N / всего M`, фильтры статус/тип/домен/
+  категория НФТ, карточки с классификацией/уверенностью/замечаниями, подсветка цитаты
+  в источнике, форма редактирования, кнопки «Утвердить»/«Отклонить»/«Редактировать»,
+  чекбоксы и массовое утверждение отмеченных `verified`.
 - **Безопасность загрузки:** `POST /sources` принимает только `.txt`/`.md` без путей,
   `..`, `.env`/`.key`/`.pem`/`secrets`, лимит 512 000 символов, перезапись только с
   `overwrite=true`, после записи — `clear_source_cache()` и `indexer.sync()`.
@@ -81,7 +100,7 @@
 ### Тесты и проверки
 
 - `tests/test_stream_scenario.py`, `tests/test_conflicts.py`,
-  `tests/test_sources_ui_api.py` — всего **30 passed**.
+  `tests/test_sources_ui_api.py`, `tests/test_t20_candidates.py` — всего **33 passed**.
 - `python -m compileall -q app tests web` — без ошибок.
 - Коммиты в `main` (синхронизировано с `origin`):
   - `f404706 feat(memory): add hybrid search and graph storage`
@@ -127,3 +146,6 @@
 | 2026-12-26 | T18 | Добавлена задача защиты от отказов: семантический grounding, валидация вывода LLM, prompt injection, изменение источника, надёжность чанкинга, backoff/очередь/circuit breaker, fail-closed конфиденциальность, качество входных данных и наблюдаемость отказов | — |
 | 2026-12-27 | — | Исправлен `chunk_id`: добавлен `source_id`, чтобы одинаковые границы чанков из разных файлов не конфликтовали в SQLite; добавлена очистка legacy-чанков и изоляция тестовых источников | `app/memory/indexer.py`, `app/memory/store.py`, `tests/test_conflicts.py`; pytest 29 passed; commit `caee5cb` |
 | 2026-12-27 | T19 | Добавлена очистка памяти: `MemoryStore.clear_graph()`, `POST /memory/reset`, кнопка «Очистить память» в веб-клиенте; удаляются узлы/рёбра графа, `sources/`, `source_meta` и индекс сохраняются | `app/memory/store.py`, `app/server.py`, `web/index.html`, `web/app.js`, `web/styles.css`, `tests/test_sources_ui_api.py`; pytest 30 passed; commit `caee5cb` |
+| 2026-12-29 | — | Добавлена загрузка `.env` через `load_dotenv()` в точке входа сервера и CLI до импорта app-модулей; проверено, что `OPENAI_API_KEY` загружается (значение не выводилось) | `app/server.py`, `requirements_agent.py`, `README.md`, `docs/architecture.md`, `AGENTS.md`; pytest 30 passed |
+| 2026-12-30 | T20 | Добавлена задача LLM-извлечения требований: процесс из сырья (чанкинг → LLM-кандидаты с цитатами → `verify_exact_quote` → дедупликация → классификация), справочник типов/доменов/категорий НФТ, статусная модель с утверждением только `verified`, редактирование перед утверждением, API и веб-интерфейс, вывод всех статусов в `requirements.md` | `docs/plan.md`, `docs/progress.md` |
+| 2026-12-30 | T20 | Реализовано LLM-извлечение кандидатов: `context/classification.json`, `app/classification.py`, `app/memory/candidate_extractor.py` (чанкинг, строгий JSON, повторы, `verify_exact_quote`, дедупликация, fallback); граф хранит классификацию/статусы/`Decision`, сохраняет решения и правки при повторном извлечении; API `extract?engine=llm|deterministic`, фильтры, `PATCH`, approve/reject/batch_approve, `/classification`, журнал решений; UI с фильтрами, карточками, формой правки и утверждением; артефакты извлечения и статусы в `requirements.md/json`; обновлены шаблон и документация | `context/classification.json`, `app/classification.py`, `app/memory/candidate_extractor.py`, `app/memory/graph.py`, `app/memory/extractor.py`, `app/memory/__init__.py`, `app/requirements_doc.py`, `app/server.py`, `context/template.md`, `web/index.html`, `web/app.js`, `web/styles.css`, `tests/test_t20_candidates.py`, `docs/plan.md`, `docs/progress.md`, `docs/architecture.md`, `AGENTS.md`; pytest 33 passed; compileall без ошибок; UI-сценарий проверен в браузере (извлечение, фильтры, правка `approved → verified`, approve/reject, массовое утверждение, fallback LLM без локальной модели); коммит не выполнялся |

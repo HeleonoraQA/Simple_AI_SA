@@ -8,10 +8,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
+from dotenv import load_dotenv
+from fastapi import Body, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+# Загружаем .env до импорта модулей, читающих переменные окружения на уровне модуля.
+load_dotenv()
 
 from app.agent_core import SOP, SYSTEM_PROMPT, stream_agent
 from app.artifacts import (
@@ -24,8 +28,17 @@ from app.artifacts import (
     write_report,
     write_requirements_document,
 )
+from app.classification import load_classification, validate_classification_strict
 from app.context import CONTEXT_DIR, SOURCES_DIR, build_messages, clear_source_cache, list_sources, load_source
-from app.memory import ConflictDetector, GraphMemory, MemoryIndexer, MemoryStore, extract_requirements
+from app.memory import (
+    ConflictDetector,
+    GraphMemory,
+    LLMExtractionError,
+    MemoryIndexer,
+    MemoryStore,
+    extract_candidate_requirements,
+    extract_requirements,
+)
 from app.requirements_doc import build_requirements_from_text, normalize_requirement, normalize_requirements
 from app.streaming import format_sse, format_sse_comment, make_event_id, parse_event_id, sse_done, sse_error
 
@@ -59,9 +72,44 @@ class SourceUploadRequest(BaseModel):
     overwrite: bool = Field(default=False, description="Разрешить перезапись существующего файла")
 
 
+class RequirementDecisionRequest(BaseModel):
+    """Решение по требованию: необязательные причина и автор."""
+
+    reason: str | None = Field(default=None, description="Причина решения")
+    decided_by: str | None = Field(default=None, description="Кто принял решение (по умолчанию user)")
+
+
+class BatchApproveRequest(BaseModel):
+    """Массовое утверждение verified-кандидатов."""
+
+    ids: list[str] | None = Field(default=None, description="ID требований; пусто — все verified")
+    reason: str | None = Field(default=None, description="Причина/комментарий")
+    decided_by: str | None = Field(default=None, description="Кто утвердил (по умолчанию user)")
+
+
 MAX_SOURCE_CHARS = 512_000
 ALLOWED_SOURCE_SUFFIXES = {".txt", ".md"}
 FORBIDDEN_NAME_PARTS = (".env", ".key", ".pem", "secrets")
+REQUIREMENT_STATUSES = {"needs_review", "verified", "approved", "rejected"}
+PATCHABLE_REQUIREMENT_FIELDS = {
+    "title",
+    "statement",
+    "type",
+    "domain",
+    "nfr_category",
+    "constraint_kind",
+}
+IMMUTABLE_REQUIREMENT_FIELDS = {
+    "id",
+    "node_id",
+    "quote",
+    "source_id",
+    "char_start",
+    "char_end",
+    "verification",
+    "traceability",
+    "source",
+}
 
 
 def _safe_source_name(raw_name: str) -> str:
@@ -140,8 +188,14 @@ def upload_source(request: SourceUploadRequest) -> dict[str, Any]:
 
 
 @app.post("/sources/{source_id}/extract")
-def extract_source_requirements(source_id: str) -> dict[str, Any]:
-    """Извлекает подтверждённые требования из одного источника и сохраняет их в граф."""
+def extract_source_requirements(
+    source_id: str,
+    engine: str = Query(default="deterministic", description="llm | deterministic"),
+) -> dict[str, Any]:
+    """Извлекает кандидатов/требования из источника: LLM с fallback на deterministic."""
+    engine_name = str(engine or "deterministic").strip().lower()
+    if engine_name not in {"llm", "deterministic"}:
+        raise HTTPException(status_code=400, detail="engine должен быть llm или deterministic")
     try:
         load_source(source_id, SOURCES_DIR)  # проверка пути и существования
     except FileNotFoundError:
@@ -150,42 +204,225 @@ def extract_source_requirements(source_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     _, indexer, graph, _ = _memory_bundle()
     indexer.sync()
-    return extract_requirements(source_id, sources_dir=SOURCES_DIR, context_dir=CONTEXT_DIR, graph=graph)
+    request_id = f"extract_{uuid.uuid4().hex[:10]}"
+
+    if engine_name == "deterministic":
+        result = extract_requirements(
+            source_id, sources_dir=SOURCES_DIR, context_dir=CONTEXT_DIR, graph=graph
+        )
+        result["engine_requested"] = "deterministic"
+        result["engine_used"] = "deterministic"
+        result["fallback"] = False
+        result["request_id"] = request_id
+    else:
+        try:
+            result = extract_candidate_requirements(
+                source_id,
+                sources_dir=SOURCES_DIR,
+                context_dir=CONTEXT_DIR,
+                graph=graph,
+                request_id=request_id,
+            )
+            result["engine_requested"] = "llm"
+            result["engine_used"] = "llm"
+            result["fallback"] = False
+            result["request_id"] = request_id
+        except Exception as exc:  # noqa: BLE001 - любой сбой LLM => fallback
+            result = extract_requirements(
+                source_id, sources_dir=SOURCES_DIR, context_dir=CONTEXT_DIR, graph=graph
+            )
+            result["engine_requested"] = "llm"
+            result["engine_used"] = "deterministic"
+            result["fallback"] = True
+            result["model"] = None
+            result["errors"] = [{"error": str(exc)}]
+            result["request_id"] = request_id
+
+    write_requirements_document(request_id, result.get("requirements") or [], out_dir=OUT_DIR)
+    return result
+
+
+@app.get("/classification")
+def classification_reference() -> dict[str, Any]:
+    """Справочник классификации требований из context/classification.json."""
+    data = load_classification(CONTEXT_DIR)
+    return {**data, "statuses": sorted(REQUIREMENT_STATUSES)}
 
 
 @app.get("/requirements")
-def stored_requirements() -> dict[str, Any]:
-    """Возвращает все извлечённые и подтверждённые требования из графа памяти."""
-    store, _, graph, _ = _memory_bundle()
-    items: list[dict[str, Any]] = []
-    for quote in graph.confirmed_quotes():
-        req = store.get_node(quote.get("requirement_id") or "") if quote.get("requirement_id") else None
-        req = req or {}
-        items.append(
-            normalize_requirement(
-                {
-                    "id": req.get("req_id") or "",
-                    "title": req.get("title") or quote["quote"],
-                    "user_story": req.get("user_story") or {},
-                    "acceptance_criteria": req.get("acceptance_criteria") or {},
-                    "traceability": {
-                        "source_id": quote["source_id"],
-                        "char_start": quote["char_start"],
-                        "char_end": quote["char_end"],
-                        "quote": quote["quote"],
-                        "verification": "OK",
-                    },
-                    "priority": req.get("priority") or "Must",
-                    "status": req.get("status") or "verified",
-                    "attributed_to": quote.get("attributed_to") or req.get("attributed_to"),
-                    "owned_by": req.get("owned_by") or quote.get("owned_by"),
-                    "conflicts_with": req.get("conflicts_with") or [],
-                    "open_questions": req.get("open_questions") or [],
-                }
-            )
+def stored_requirements(
+    status: str | None = Query(default=None),
+    type: str | None = Query(default=None),
+    domain: str | None = Query(default=None),
+    nfr_category: str | None = Query(default=None),
+    constraint_kind: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Возвращает требования графа с фильтрами по статусу/типу/домену/категории."""
+    _, _, graph, _ = _memory_bundle()
+    all_items = [normalize_requirement(item, index) for index, item in enumerate(graph.requirements(), start=1)]
+    counts = {name: 0 for name in sorted(REQUIREMENT_STATUSES)}
+    for item in all_items:
+        item_status = str(item.get("status") or "")
+        counts[item_status] = counts.get(item_status, 0) + 1
+
+    items = all_items
+    if status:
+        wanted = str(status).strip()
+        items = [item for item in items if str(item.get("status") or "") == wanted]
+    if type:
+        wanted = str(type).strip()
+        items = [item for item in items if str(item.get("type") or "") == wanted]
+    if domain:
+        wanted = str(domain).strip()
+        items = [item for item in items if str(item.get("domain") or "") == wanted]
+    if nfr_category:
+        wanted = str(nfr_category).strip()
+        items = [item for item in items if str(item.get("nfr_category") or "") == wanted]
+    if constraint_kind:
+        wanted = str(constraint_kind).strip()
+        items = [item for item in items if str(item.get("constraint_kind") or "") == wanted]
+
+    return {
+        "requirements": items,
+        "total": len(all_items),
+        "filtered": len(items),
+        "counts": counts,
+    }
+
+
+@app.get("/requirements/{req_id}/decisions")
+def requirement_decisions(req_id: str) -> dict[str, Any]:
+    """Журнал решений (Decision) по требованию."""
+    _, _, graph, _ = _memory_bundle()
+    requirement = graph.get_requirement(req_id)
+    if requirement is None:
+        raise HTTPException(status_code=404, detail="requirement not found")
+    return {"requirement_id": requirement["id"], "decisions": graph.requirement_decisions(req_id)}
+
+
+@app.patch("/requirements/{req_id}")
+def patch_requirement(req_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Редактирует формулировку и классификацию; цитата и источник неизменяемы."""
+    _, _, graph, _ = _memory_bundle()
+    existing = graph.get_requirement(req_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="requirement not found")
+    immutable = sorted(set(payload) & IMMUTABLE_REQUIREMENT_FIELDS)
+    if immutable:
+        raise HTTPException(
+            status_code=409,
+            detail="Неизменяемые поля цитаты/источника: " + ", ".join(immutable),
         )
-    items.sort(key=lambda item: (str(item["traceability"]["source_id"]), int(item["traceability"]["char_start"] or 0)))
-    return {"requirements": items}
+    unknown = sorted(set(payload) - PATCHABLE_REQUIREMENT_FIELDS)
+    if unknown:
+        raise HTTPException(status_code=400, detail="Неизвестные поля: " + ", ".join(unknown))
+    if not payload:
+        raise HTTPException(status_code=400, detail="Нет полей для редактирования")
+    if str(existing.get("status") or "") == "rejected":
+        raise HTTPException(status_code=409, detail="Отклонённое требование нельзя редактировать")
+
+    updates: dict[str, Any] = {}
+    if "title" in payload:
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="title не может быть пустым")
+        updates["title"] = title
+    if "statement" in payload:
+        statement = str(payload.get("statement") or "").strip()
+        if not statement:
+            raise HTTPException(status_code=400, detail="statement не может быть пустым")
+        updates["statement"] = statement
+
+    classification_raw = {
+        "type": existing.get("type"),
+        "domain": existing.get("domain"),
+        "nfr_category": existing.get("nfr_category"),
+        "constraint_kind": existing.get("constraint_kind"),
+    }
+    for key in ("type", "domain", "nfr_category", "constraint_kind"):
+        if key in payload:
+            classification_raw[key] = payload.get(key)
+    try:
+        validated = validate_classification_strict(classification_raw, load_classification(CONTEXT_DIR))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    updates.update(validated)
+
+    try:
+        updated = graph.update_requirement(existing["node_id"], updates, decided_by="user")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="requirement not found")
+    return {"status": "OK", "requirement": normalize_requirement(updated)}
+
+
+def _decide(req_id: str, action: str, request: RequirementDecisionRequest | None) -> dict[str, Any]:
+    _, _, graph, _ = _memory_bundle()
+    decided_by = (request.decided_by if request else None) or "user"
+    reason = request.reason if request else None
+    try:
+        updated = graph.decide_requirement(req_id, action, decided_by=decided_by, reason=reason)
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="requirement not found")
+    return {
+        "status": "OK",
+        "requirement": normalize_requirement(updated),
+        "decisions": graph.requirement_decisions(req_id),
+    }
+
+
+@app.post("/requirements/{req_id}/approve")
+def approve_requirement(
+    req_id: str, request: RequirementDecisionRequest | None = None
+) -> dict[str, Any]:
+    """Утверждает verified-кандидата; фиксирует Decision и журнал (идемпотентно)."""
+    return _decide(req_id, "approve", request)
+
+
+@app.post("/requirements/{req_id}/reject")
+def reject_requirement(
+    req_id: str, request: RequirementDecisionRequest | None = None
+) -> dict[str, Any]:
+    """Отклоняет verified-кандидата; решение обратимо и фиксируется в журнале."""
+    return _decide(req_id, "reject", request)
+
+
+@app.post("/requirements/batch_approve")
+def batch_approve_requirements(request: BatchApproveRequest | None = None) -> dict[str, Any]:
+    """Массово утверждает verified-кандидатов; не-verified пропускаются."""
+    _, _, graph, _ = _memory_bundle()
+    decided_by = (request.decided_by if request else None) or "user"
+    reason = request.reason if request else None
+    if request is None or not request.ids:
+        result = graph.approve_all_verified(decided_by=decided_by, reason=reason)
+        return {"status": "OK", **result}
+    approved: list[str] = []
+    skipped: list[dict[str, Any]] = []
+    for identifier in request.ids:
+        requirement = graph.get_requirement(identifier)
+        if requirement is None:
+            skipped.append({"id": identifier, "reason": "not_found"})
+            continue
+        if str(requirement.get("status") or "") == "approved":
+            approved.append(requirement["id"])
+            continue
+        if str(requirement.get("status") or "") != "verified":
+            skipped.append({"id": requirement["id"], "reason": str(requirement.get("status") or "unknown")})
+            continue
+        try:
+            graph.decide_requirement(
+                requirement["node_id"], "approve", decided_by=decided_by, reason=reason
+            )
+        except (PermissionError, ValueError) as exc:
+            skipped.append({"id": requirement["id"], "reason": str(exc)})
+            continue
+        approved.append(requirement["id"])
+    return {"status": "OK", "approved": approved, "skipped": skipped}
 
 
 def _resolve_mock(request_mock: bool | None) -> bool:

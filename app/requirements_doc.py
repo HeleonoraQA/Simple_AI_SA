@@ -10,6 +10,8 @@ from app.context import CONTEXT_DIR, load_context_file
 
 # Заголовок, который используется, если шаблон отсутствует или повреждён.
 FALLBACK_REQUIREMENT_TEMPLATE = """## REQ-XXX: <краткое название>
+- **Формулировка:** <формулировка>
+- **Классификация:** тип: <тип>; домен: <домен>; категория НФТ: <категория НФТ>; вид ограничения: <вид ограничения>
 - **User Story:** Как <роль>, я хочу <цель>, чтобы <ценность>.
 - **Acceptance Criteria:**
   - **Given** <контекст>
@@ -22,7 +24,10 @@ FALLBACK_REQUIREMENT_TEMPLATE = """## REQ-XXX: <краткое название>
   - quote: "<дословная цитата>"
   - verification: <OK/ERROR>
 - **Приоритет:** <Must/Should/Could>
-- **Статус:** <proposed/verified>
+- **Статус:** <approved/verified/needs_review/rejected>
+- **Уверенность:** <уверенность>
+- **Обоснование:** <обоснование>
+- **Замечания:** <замечания>
 """
 
 FALLBACK_QUESTIONS_TEMPLATE = """## Открытые вопросы
@@ -86,6 +91,17 @@ def _questions_from_items(items: Any) -> list[dict[str, str]]:
     return result
 
 
+def _confidence_value(value: Any) -> float | None:
+    """Приводит уверенность кандидата к числу 0..1 или None."""
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, min(1.0, number))
+
+
 def normalize_requirement(raw: Any, index: int = 1) -> dict[str, Any]:
     """Приводит одно требование к единой схеме requirements.json."""
     source = _to_dict(raw)
@@ -101,9 +117,36 @@ def normalize_requirement(raw: Any, index: int = 1) -> dict[str, Any]:
     if not traceability:
         traceability = _to_dict(source.get("source"))
 
-    return {
+    source_id = traceability.get("source_id", source.get("source_id", ""))
+    char_start = traceability.get("char_start", source.get("char_start"))
+    char_end = traceability.get("char_end", source.get("char_end"))
+    quote = traceability.get("quote", source.get("quote", ""))
+    verification = traceability.get("verification", source.get("verification", "OK"))
+
+    title = str(source.get("title") or source.get("name") or "Требование").strip()
+    statement = str(source.get("statement") or title).strip()
+    req_type = str(source.get("type") or "functional").strip()
+    domain = source.get("domain")
+    nfr_category = source.get("nfr_category")
+    constraint_kind = source.get("constraint_kind")
+    if req_type == "functional" and not domain:
+        domain = "other"
+
+    review = _to_dict(source.get("review"))
+    extraction = _to_dict(source.get("extraction"))
+    warnings = source.get("warnings")
+    warning_list = [str(item) for item in warnings] if isinstance(warnings, list) else []
+
+    normalized = {
         "id": str(source.get("id") or f"REQ-{index:03d}").strip(),
-        "title": str(source.get("title") or source.get("name") or "Требование").strip(),
+        "title": title,
+        "statement": statement,
+        "type": req_type,
+        "domain": str(domain).strip() if domain else None,
+        "nfr_category": str(nfr_category).strip() if nfr_category else None,
+        "constraint_kind": str(constraint_kind).strip() if constraint_kind else None,
+        "confidence": _confidence_value(source.get("confidence")),
+        "rationale": str(source.get("rationale") or "").strip(),
         "user_story": {
             "role": str(user_story.get("role", "")).strip(),
             "goal": str(user_story.get("goal", "")).strip(),
@@ -111,19 +154,34 @@ def normalize_requirement(raw: Any, index: int = 1) -> dict[str, Any]:
         },
         "acceptance_criteria": acceptance,
         "traceability": {
-            "source_id": traceability.get("source_id", ""),
-            "char_start": traceability.get("char_start"),
-            "char_end": traceability.get("char_end"),
-            "quote": str(traceability.get("quote", "")).strip(),
-            "verification": str(traceability.get("verification", "OK")).strip(),
+            "source_id": source_id,
+            "char_start": char_start,
+            "char_end": char_end,
+            "quote": str(quote or "").strip(),
+            "verification": str(verification or "OK").strip(),
         },
+        "source_id": source_id,
+        "quote": str(quote or "").strip(),
+        "char_start": char_start,
+        "char_end": char_end,
+        "verification": str(verification or "OK").strip(),
         "priority": str(source.get("priority", "Must")).strip(),
         "status": str(source.get("status", "verified")).strip(),
+        "review": {
+            "decided_by": review.get("decided_by"),
+            "decided_at": review.get("decided_at"),
+            "reason": review.get("reason"),
+        },
+        "edited": bool(source.get("edited", False)),
+        "warnings": warning_list,
+        "extraction": extraction,
+        "node_id": source.get("node_id"),
         "attributed_to": source.get("attributed_to") or None,
         "owned_by": source.get("owned_by") or None,
         "conflicts_with": list(source.get("conflicts_with") or []),
         "open_questions": _questions_from_items(source.get("open_questions")),
     }
+    return normalized
 
 
 def normalize_requirements(payload: Any) -> list[dict[str, Any]]:
@@ -247,6 +305,11 @@ def _render_requirement_block(template_lines: list[str], requirement: dict[str, 
         out = line
         out = out.replace("REQ-XXX", str(requirement.get("id", "")))
         out = out.replace("<краткое название>", str(requirement.get("title", "")))
+        out = out.replace("<формулировка>", str(requirement.get("statement", "")))
+        out = out.replace("<тип>", str(requirement.get("type") or "—"))
+        out = out.replace("<домен>", str(requirement.get("domain") or "—"))
+        out = out.replace("<категория НФТ>", str(requirement.get("nfr_category") or "—"))
+        out = out.replace("<вид ограничения>", str(requirement.get("constraint_kind") or "—"))
         out = out.replace("<роль>", str(user_story.get("role", "")))
         out = out.replace("<цель>", str(user_story.get("goal", "")))
         out = out.replace("<ценность>", str(user_story.get("value", "")))
@@ -257,7 +320,15 @@ def _render_requirement_block(template_lines: list[str], requirement: dict[str, 
         out = out.replace("<дословная цитата>", str(traceability.get("quote", "")))
         out = out.replace("<OK/ERROR>", str(traceability.get("verification", "OK")))
         out = out.replace("<Must/Should/Could>", str(requirement.get("priority", "Must")))
-        out = out.replace("<proposed/verified>", str(requirement.get("status", "verified")))
+        confidence = requirement.get("confidence")
+        confidence_text = f"{confidence:.2f}" if isinstance(confidence, (int, float)) else "—"
+        out = out.replace("<уверенность>", confidence_text)
+        out = out.replace("<обоснование>", str(requirement.get("rationale") or "—"))
+        warnings = requirement.get("warnings") or []
+        out = out.replace("<замечания>", "; ".join(str(w) for w in warnings) if warnings else "—")
+        status = str(requirement.get("status", "verified"))
+        out = out.replace("<approved/verified/needs_review/rejected>", status)
+        out = out.replace("<proposed/verified>", status)
 
         # Два placeholder <число> в строках char_start/char_end заполняем по порядку.
         while "<число>" in out:
@@ -309,7 +380,14 @@ def render_requirements_markdown(
         questions_template = FALLBACK_QUESTIONS_TEMPLATE.splitlines()
     else:
         requirement_template, questions_template = _split_template(template_text)
-        requirement_template = [line for line in requirement_template if "REQ-XXX" in line or line.strip().startswith("- **") or line.strip().startswith("- source_id") or line.strip().startswith("- char_") or line.strip().startswith("- quote") or line.strip().startswith("- verification") or line.strip().startswith("- **Приоритет") or line.strip().startswith("- **Статус")]
+        selected: list[str] = []
+        started = False
+        for line in requirement_template:
+            if "REQ-XXX" in line:
+                started = True
+            if started and (line.strip().startswith("- ") or "REQ-XXX" in line):
+                selected.append(line)
+        requirement_template = selected
         if not requirement_template:
             requirement_template = FALLBACK_REQUIREMENT_TEMPLATE.splitlines()
 

@@ -242,18 +242,22 @@ def test_web_client_is_served() -> None:
     response = client.get("/")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert 'id="event-feed"' in response.text
-    assert 'id="requirements"' in response.text
-    assert 'id="answer"' in response.text
+    assert "Агент-аналитик требований" in response.text
+    assert 'id="upload-file"' in response.text
+    assert 'id="extract-btn"' in response.text
+    assert 'id="view-btn"' in response.text
+    assert 'id="stored-requirements"' in response.text
+    assert 'id="event-feed"' not in response.text
+    assert 'id="mock"' not in response.text
+    assert 'id="request-id"' not in response.text
     assert 'src="/static/app.js"' in response.text
 
     js = client.get("/static/app.js")
     assert js.status_code == 200
-    assert "getReader()" in js.text
-    assert "handleFrame" in js.text
-    assert "event_delay_min_ms" in js.text
-    assert "2000" in js.text
-    assert "5000" in js.text
+    assert "extractRequirements" in js.text
+    assert "viewStoredRequirements" in js.text
+    assert "getReader()" not in js.text
+    assert "event_delay_min_ms" not in js.text
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200

@@ -19,6 +19,11 @@ import json
 import sys
 from typing import Any
 
+from dotenv import load_dotenv
+
+# Загружаем .env до импорта модулей, читающих переменные окружения на уровне модуля.
+load_dotenv()
+
 from app.agent_core import SOP, SYSTEM_PROMPT, TOOLS, execute_tool, sop_decision, verify_exact_quote
 from app.context import CONTEXT_DIR, SOURCE_CACHE, SOURCES_DIR, build_messages, list_sources
 from app.agent_core import run_agent_with_tools, stream_agent_events
