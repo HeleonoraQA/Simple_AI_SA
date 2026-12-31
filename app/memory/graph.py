@@ -202,7 +202,17 @@ class GraphMemory:
         if not quote_ok:
             status = "needs_review"
         elif any(
-            item.startswith(("unknown_", "empty_statement")) for item in warnings
+            item.startswith(
+                (
+                    "unknown_",
+                    "empty_statement",
+                    "weak_formulation",
+                    "title_copied_from_quote",
+                    "statement_copied_from_quote",
+                    "deterministic_draft",
+                )
+            )
+            for item in warnings
         ) and status != "rejected":
             status = "needs_review"
 
@@ -421,18 +431,29 @@ class GraphMemory:
             return self._requirement_from_node(node)
 
         verification = str(node.get("verification") or "ERROR")
+        changed_fields = set(changes)
+        classification_prefixes = (
+            "unknown_type:",
+            "unknown_domain:",
+            "unknown_nfr_category:",
+            "unknown_constraint_kind:",
+        )
+        formulation_prefixes = (
+            "deterministic_draft",
+            "title_copied_from_quote",
+            "statement_copied_from_quote",
+            "weak_formulation",
+            "empty_statement",
+        )
+        removable: tuple[str, ...] = ()
+        if changed_fields & {"type", "domain", "nfr_category", "constraint_kind"}:
+            removable += classification_prefixes
+        if changed_fields & {"title", "statement"}:
+            removable += formulation_prefixes
         warnings = [
             item
             for item in (node.get("warnings") or [])
-            if not str(item).startswith(
-                (
-                    "unknown_type:",
-                    "unknown_domain:",
-                    "unknown_nfr_category:",
-                    "unknown_constraint_kind:",
-                    "empty_statement",
-                )
-            )
+            if not (removable and str(item).startswith(removable))
         ]
         quote_ok = verification == "OK"
         status = "verified" if quote_ok and not warnings else "needs_review"

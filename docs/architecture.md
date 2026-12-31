@@ -256,22 +256,43 @@ data: {"request_id":"...","finish_reason":"stop"}
 а также fallback при недоступности LLM) использует те же принципы:
 `extract_statements()` → `verify_exact_quote()` для каждой реплики → `infer_owner()` →
 `normalize_requirement()` → `GraphMemory.commit_requirement()`.
+Реплики-повестка/обсуждения (`looks_like_discussion`, `DISCUSSION_RE` в
+`app/memory/attribution.py`) отбрасываются. Название и формулировка строятся как
+черновая задача (`draft_formulation`: «что нужно сделать», не копия цитаты), а не
+копируются из цитаты; такие кандидаты получают `status=needs_review` и
+`warnings=["deterministic_draft"]`, поэтому без LLM они считаются черновыми.
 
 LLM-извлечение кандидатов (`engine=llm`, `app/memory/candidate_extractor.py`):
 1. источник режется на чанки с глобальными `char_start/char_end`
    (`EXTRACT_CHUNK_SIZE`, `EXTRACT_CHUNK_OVERLAP`);
 2. на чанк вызывается `OpenAI()` с моделью из `OPENAI_MODEL`/`.env`, `temperature=0`
    и требованием строгого JSON-массива кандидатов; промпт содержит справочник
-   `context/classification.json` и границу доверия, невалидный JSON повторяется
-   (`EXTRACT_LLM_RETRIES`), упавший чанк пропускается с записью в `errors`;
+   `context/classification.json`, границу доверия, требование языка источника, а также
+   задачные `title` (краткое название задачи, не копия цитаты) и `statement`
+   (нормативная формулировка, не копия цитаты); повестка/обсуждения/мнения запрещены
+   (если требований нет — `[]`); невалидный JSON повторяется (`EXTRACT_LLM_RETRIES`),
+   упавший чанк пропускается с записью в `errors`;
 3. `verify_exact_quote()` и поиск в исходнике уточняют `char_start/char_end`;
    неподтверждённая цитата или классификация вне справочника → `needs_review`;
-4. дубли по `source_id + цитата`/нормализованному тексту отбрасываются;
-5. кандидаты сохраняются через `GraphMemory.commit_candidate()`; повторное извлечение
+4. пост-валидация: кандидаты с цитатой-обсуждением отбрасываются
+   (`looks_like_discussion`); `title`, совпавший с цитатой (`title_copied_from_quote`),
+   `statement`, скопировавший мнение/ненормативную цитату
+   (`statement_copied_from_quote` при `looks_like_opinion` или отсутствии маркера
+   требования), длинное или совпадающее с `statement` название
+   (`weak_formulation:*`) → `needs_review`;
+5. дубли по `source_id + цитата`/нормализованному тексту отбрасываются;
+6. кандидаты сохраняются через `GraphMemory.commit_candidate()`; повторное извлечение
    сопоставляет их по `source_id + нормализованная цитата`, сохраняет `approved`/
    `rejected`, `review`, правки `edited` и решения, не создавая дублей;
-6. при полном сбое LLM сервер возвращает детерминированный результат с
+7. при полном сбое LLM сервер возвращает детерминированный результат с
    `engine_used=deterministic`, `fallback=true` и списком `errors`.
+
+Редактирование (`PATCH /requirements/{id}`) снимает замечания выборочно: правка
+классификации (`type`/`domain`/`nfr_category`/`constraint_kind`) убирает
+`unknown_*`/`empty_statement`, а правка формулировки (`title`/`statement`) — замечания
+формулировки (`deterministic_draft`, `title_copied_from_quote`,
+`statement_copied_from_quote`, `weak_formulation*`, `empty_statement`); если цитата
+подтверждена (`verification=OK`) и замечаний не осталось, статус становится `verified`.
 
 Справочник классификации `context/classification.json`: типы `functional`,
 `non_functional`, `constraint`, `assumption`, `open_question`; домены функциональных

@@ -14,7 +14,13 @@ from typing import Any
 from app.agent_core import verify_exact_quote
 from app.artifacts import utc_now
 from app.context import CONTEXT_DIR, SOURCES_DIR, load_source
-from app.memory.attribution import extract_statements, infer_owner, load_stakeholders
+from app.memory.attribution import (
+    draft_formulation,
+    extract_statements,
+    infer_owner,
+    load_stakeholders,
+    looks_like_discussion,
+)
 from app.memory.graph import GraphMemory
 from app.requirements_doc import normalize_requirement
 
@@ -45,16 +51,22 @@ def extract_requirements(
             continue
 
         quote = statement["quote"]
+        if looks_like_discussion(quote):
+            continue
+        title, formulated = draft_formulation(quote)
         raw = {
             "id": f"REQ-{len(requirements) + 1:03d}",
-            "title": quote,
-            "statement": quote,
+            "title": title,
+            "statement": formulated,
             "type": "functional",
             "domain": "other",
             "nfr_category": None,
             "constraint_kind": None,
             "confidence": None,
-            "rationale": "Детерминированное извлечение: дословная реплика источника",
+            "rationale": (
+                "Детерминированное извлечение: черновая формулировка по дословной "
+                "реплике источника; требуется проверка"
+            ),
             "user_story": {"role": "", "goal": "", "value": ""},
             "acceptance_criteria": {"given": "", "when": "", "then": ""},
             "traceability": {
@@ -65,7 +77,8 @@ def extract_requirements(
                 "verification": "OK",
             },
             "priority": "Must",
-            "status": "verified",
+            "status": "needs_review",
+            "warnings": ["deterministic_draft"],
             "attributed_to": statement["attributed_to"],
             "owned_by": infer_owner(quote, stakeholders),
             "open_questions": [],

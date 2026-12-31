@@ -159,6 +159,7 @@ def test_t20_llm_candidates_classification_review_and_reextract(tmp_path, monkey
 
     first = by_quote["Пользователи должны входить через SSO."]
     assert first["id"].startswith("REQ-C-meeting_llm-")
+    assert first["statement"] == "Пользователи должны проходить аутентификацию через SSO."
     assert first["type"] == "functional"
     assert first["domain"] == "auth_access"
     assert first["status"] == "verified"
@@ -390,3 +391,148 @@ def test_t20_requirements_md_includes_all_statuses(tmp_path) -> None:
         assert f"REQ-C-{status}" in markdown
         assert f"Статус:** {status}" in markdown
         assert f"Формулировка {status}" in markdown
+
+
+def test_t21_llm_filters_discussion_and_validates_formulation(tmp_path, monkeypatch) -> None:
+    """LLM-кандидат-обсуждение отбрасывается, копия цитаты в title даёт needs_review."""
+    import app.memory.candidate_extractor as candidate_extractor
+
+    client, _ = _setup(tmp_path, monkeypatch)
+    content = (
+        "[09:59] Иван (PM): Сегодня обсуждаем авторизацию для личного кабинета.\n"
+        "[10:00] Иван (PM): Пользователи должны входить через SSO.\n"
+        "[10:01] Мария (Security): Пароли должны храниться только в виде bcrypt-хеша.\n"
+        "[10:02] Олег (Dev): Сессию предлагаю хранить 30 минут бездействия.\n"
+    )
+    assert client.post(
+        "/sources", json={"source_id": "meeting_t21.txt", "content": content}
+    ).status_code == 200
+    calls: list[dict] = []
+    payload = [
+        {
+            "title": "Сегодня обсуждаем авторизацию для личного кабинета.",
+            "statement": "Сегодня обсуждаем авторизацию для личного кабинета.",
+            "type": "functional",
+            "domain": "auth_access",
+            "quote": "Сегодня обсуждаем авторизацию для личного кабинета.",
+            "confidence": 0.5,
+            "rationale": "Повестка встречи.",
+        },
+        {
+            "title": "Пользователи должны входить через SSO.",
+            "statement": "Обеспечить вход пользователей через SSO.",
+            "type": "functional",
+            "domain": "auth_access",
+            "quote": "Пользователи должны входить через SSO.",
+            "confidence": 0.9,
+            "rationale": "Требование к входу.",
+        },
+        {
+            "title": "Хранение паролей",
+            "statement": "Обеспечить хранение паролей только в виде bcrypt-хеша.",
+            "type": "non_functional",
+            "nfr_category": "security",
+            "quote": "Пароли должны храниться только в виде bcrypt-хеша.",
+            "confidence": 0.9,
+            "rationale": "Требование безопасности.",
+        },
+        {
+            "title": "Хранение сессии 30 минут",
+            "statement": "Сессию предлагаю хранить 30 минут бездействия.",
+            "type": "non_functional",
+            "nfr_category": "security",
+            "quote": "Сессию предлагаю хранить 30 минут бездействия.",
+            "confidence": 0.8,
+            "rationale": "Предложение по таймауту сессии.",
+        },
+    ]
+    monkeypatch.setattr(
+        candidate_extractor,
+        "_default_client",
+        lambda: FakeClient(payload, calls),
+    )
+    response = client.post("/sources/meeting_t21.txt/extract?engine=llm")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["engine_used"] == "llm"
+    requirements = body["requirements"]
+    assert len(requirements) == 3
+    quotes = {item["quote"] for item in requirements}
+    assert "Сегодня обсуждаем авторизацию для личного кабинета." not in quotes
+
+    copied = next(item for item in requirements if item["quote"] == "Пользователи должны входить через SSO.")
+    assert copied["title"] == "Пользователи должны входить через SSO."
+    assert copied["status"] == "needs_review"
+    assert "title_copied_from_quote" in copied["warnings"]
+    assert client.post(f"/requirements/{copied['node_id']}/approve", json={}).status_code == 409
+
+    good = next(item for item in requirements if item["quote"] == "Пароли должны храниться только в виде bcrypt-хеша.")
+    assert good["status"] == "verified"
+    assert good["title"] == "Хранение паролей"
+    assert good["statement"] == "Обеспечить хранение паролей только в виде bcrypt-хеша."
+    assert good["statement"] != good["quote"]
+
+    fixed = client.patch(
+        f"/requirements/{copied['node_id']}",
+        json={"title": "Вход через SSO"},
+    )
+    assert fixed.status_code == 200
+    fixed_req = fixed.json()["requirement"]
+    assert fixed_req["status"] == "verified"
+    assert fixed_req["warnings"] == []
+    assert client.post(f"/requirements/{copied['node_id']}/approve", json={}).status_code == 200
+
+    opinion = next(item for item in requirements if item["quote"] == "Сессию предлагаю хранить 30 минут бездействия.")
+    assert opinion["status"] == "needs_review"
+    assert "statement_copied_from_quote" in opinion["warnings"]
+    assert client.post(f"/requirements/{opinion['node_id']}/approve", json={}).status_code == 409
+
+
+def test_t21_deterministic_draft_formulation_and_edit(tmp_path, monkeypatch) -> None:
+    """Детерминированный режим фильтрует повестку, строит черновую задачу и needs_review."""
+    client, _ = _setup(tmp_path, monkeypatch)
+    content = (
+        "[10:00] Иван (PM): Сегодня обсуждаем авторизацию для личного кабинета.\n"
+        "[10:02] Мария (Security): Пользователи должны проходить аутентификацию через SSO.\n"
+        "[10:05] Иван (PM): Для админов обязателен второй фактор.\n"
+    )
+    assert client.post(
+        "/sources", json={"source_id": "meeting_draft.txt", "content": content}
+    ).status_code == 200
+    response = client.post("/sources/meeting_draft.txt/extract?engine=deterministic")
+    assert response.status_code == 200
+    requirements = response.json()["requirements"]
+    assert len(requirements) == 2
+    assert all("обсуждаем" not in item["quote"].lower() for item in requirements)
+
+    sso, mfa = requirements
+    assert sso["title"] == "Проходить аутентификацию через SSO"
+    assert sso["statement"] == "Обеспечить: проходить аутентификацию через SSO."
+    assert sso["title"] != sso["quote"] and sso["statement"] != sso["quote"]
+    assert sso["traceability"]["quote"] == "Пользователи должны проходить аутентификацию через SSO."
+    assert sso["traceability"]["verification"] == "OK"
+    assert sso["status"] == "needs_review"
+    assert "deterministic_draft" in sso["warnings"]
+
+    assert mfa["title"] == "Второй фактор для админов"
+    assert mfa["statement"] == "Обеспечить: второй фактор для админов."
+    assert mfa["status"] == "needs_review"
+
+    rejected = client.post(f"/requirements/{sso['node_id']}/approve", json={})
+    assert rejected.status_code == 409
+
+    edited = client.patch(
+        f"/requirements/{sso['node_id']}",
+        json={
+            "title": "Вход через SSO",
+            "statement": "Пользователи проходят аутентификацию через SSO.",
+            "type": "functional",
+            "domain": "auth_access",
+        },
+    )
+    assert edited.status_code == 200
+    edited_req = edited.json()["requirement"]
+    assert edited_req["status"] == "verified"
+    assert edited_req["warnings"] == []
+    assert edited_req["quote"] == sso["quote"]
+    assert client.post(f"/requirements/{sso['node_id']}/approve", json={}).status_code == 200

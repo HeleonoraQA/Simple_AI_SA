@@ -5,11 +5,12 @@
 
 ## Текущий статус
 
-- **Дата обновления:** 2026-12-30
+- **Дата обновления:** 2026-12-31
 - **Состояние:** базовый контур реализован; добавлена очистка памяти по кнопке (T19);
-  выполнена T20 — LLM-извлечение требований-кандидатов с классификацией, просмотром,
-  редактированием и утверждением в веб-интерфейсе. Задачи T1–T18 ещё не начаты.
-- **Проверка:** `python -m pytest -q tests` → **33 passed**; `compileall` без ошибок.
+  выполнены T20 (LLM-извлечение требований-кандидатов с классификацией, просмотром,
+  редактированием и утверждением в веб-интерфейсе) и T21 (формулировка требований как
+  задачи и фильтрация нерелевантных реплик). Задачи T1–T18 ещё не начаты.
+- **Проверка:** `python -m pytest -q tests` → **35 passed**; `compileall` без ошибок.
 
 ## Сводка по задачам плана
 
@@ -35,6 +36,7 @@
 | T18 | Защита от отказов: дополнительные меры | `[ ]` не начато |
 | T19 | Кнопка очистки памяти в веб-клиенте | `[x]` выполнено |
 | T20 | LLM-извлечение требований: кандидаты, классификация, просмотр и утверждение в веб-интерфейсе | `[x]` выполнено |
+| T21 | Формулировка требований как задачи и фильтрация нерелевантных реплик | `[x]` выполнено |
 
 ## Что выполнено на текущий момент
 
@@ -100,7 +102,7 @@
 ### Тесты и проверки
 
 - `tests/test_stream_scenario.py`, `tests/test_conflicts.py`,
-  `tests/test_sources_ui_api.py`, `tests/test_t20_candidates.py` — всего **33 passed**.
+  `tests/test_sources_ui_api.py`, `tests/test_t20_candidates.py` — всего **35 passed**.
 - `python -m compileall -q app tests web` — без ошибок.
 - Коммиты в `main` (синхронизировано с `origin`):
   - `f404706 feat(memory): add hybrid search and graph storage`
@@ -149,3 +151,4 @@
 | 2026-12-29 | — | Добавлена загрузка `.env` через `load_dotenv()` в точке входа сервера и CLI до импорта app-модулей; проверено, что `OPENAI_API_KEY` загружается (значение не выводилось) | `app/server.py`, `requirements_agent.py`, `README.md`, `docs/architecture.md`, `AGENTS.md`; pytest 30 passed |
 | 2026-12-30 | T20 | Добавлена задача LLM-извлечения требований: процесс из сырья (чанкинг → LLM-кандидаты с цитатами → `verify_exact_quote` → дедупликация → классификация), справочник типов/доменов/категорий НФТ, статусная модель с утверждением только `verified`, редактирование перед утверждением, API и веб-интерфейс, вывод всех статусов в `requirements.md` | `docs/plan.md`, `docs/progress.md` |
 | 2026-12-30 | T20 | Реализовано LLM-извлечение кандидатов: `context/classification.json`, `app/classification.py`, `app/memory/candidate_extractor.py` (чанкинг, строгий JSON, повторы, `verify_exact_quote`, дедупликация, fallback); граф хранит классификацию/статусы/`Decision`, сохраняет решения и правки при повторном извлечении; API `extract?engine=llm|deterministic`, фильтры, `PATCH`, approve/reject/batch_approve, `/classification`, журнал решений; UI с фильтрами, карточками, формой правки и утверждением; артефакты извлечения и статусы в `requirements.md/json`; обновлены шаблон и документация | `context/classification.json`, `app/classification.py`, `app/memory/candidate_extractor.py`, `app/memory/graph.py`, `app/memory/extractor.py`, `app/memory/__init__.py`, `app/requirements_doc.py`, `app/server.py`, `context/template.md`, `web/index.html`, `web/app.js`, `web/styles.css`, `tests/test_t20_candidates.py`, `docs/plan.md`, `docs/progress.md`, `docs/architecture.md`, `AGENTS.md`; pytest 33 passed; compileall без ошибок; UI-сценарий проверен в браузере (извлечение, фильтры, правка `approved → verified`, approve/reject, массовое утверждение, fallback LLM без локальной модели); commit `939b13f` |
+| 2026-12-31 | T21 | Формулировки требований как задачи: LLM-промпт требует `title` — краткое название задачи, `statement` — нормативную формулировку (не копию цитаты) на языке источника; повестка/обсуждения («Сегодня обсуждаем…») отбрасываются, копия цитаты в `title`, ненормативная копия цитаты (`statement_copied_from_quote`) и длинное название дают `needs_review`; детерминированный режим фильтрует повестку, строит черновые title/statement задачи и помечает `needs_review` (`deterministic_draft`), правка снимает предупреждения формулировки; исправлена тень переменной `statement` в `_normalize_candidate` (из-за неё `statement` мог стать объектом трассировки) | `app/memory/attribution.py`, `app/memory/candidate_extractor.py`, `app/memory/extractor.py`, `app/memory/graph.py`, `tests/test_t20_candidates.py`, `docs/plan.md`, `docs/progress.md`, `docs/architecture.md`; pytest 35 passed; compileall без ошибок; реальное LLM-извлечение `meeting_01.txt` проверено (4 требования, без повестки, title задачные, 1 needs_review); коммит не выполнялся |

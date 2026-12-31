@@ -23,7 +23,14 @@ from app.agent_core import verify_exact_quote
 from app.artifacts import utc_now
 from app.classification import load_classification, normalize_classification
 from app.context import CONTEXT_DIR, SOURCES_DIR, load_source
-from app.memory.attribution import extract_statements, infer_owner, load_stakeholders
+from app.memory.attribution import (
+    extract_statements,
+    has_requirement_cue,
+    infer_owner,
+    load_stakeholders,
+    looks_like_discussion,
+    looks_like_opinion,
+)
 from app.memory.graph import GraphMemory
 from app.memory.indexer import make_chunks
 from app.requirements_doc import normalize_requirement
@@ -53,13 +60,14 @@ def _chunk_source(text: str, source_id: str) -> list[dict[str, Any]]:
 
 def _build_system_prompt(classification: dict[str, dict[str, str]]) -> str:
     return (
-        "Ты — системный аналитик. Извлеки из фрагмента сырого источника требования-кандидаты.\n"
+        "Ты — системный аналитик. Извлеки из фрагмента сырого источника только настоящие "
+        "требования/ограничения/допущения/открытые вопросы.\n"
         "Верни ТОЛЬКО валидный JSON-массив объектов без markdown и комментариев.\n"
         "Если требований во фрагменте нет — верни [].\n\n"
         "Формат объекта:\n"
         "{\n"
-        '  "title": "краткое название",\n'
-        '  "statement": "сформулированное требование",\n'
+        '  "title": "краткое название задачи (что нужно сделать), 2–7 слов, не копия цитаты",\n'
+        '  "statement": "сформулированное требование в нормативной форме (Обеспечить…/Система должна…), не копия цитаты",\n'
         '  "type": "functional | non_functional | constraint | assumption | open_question",\n'
         '  "domain": "домен только для functional",\n'
         '  "nfr_category": "категория только для non_functional",\n'
@@ -70,6 +78,14 @@ def _build_system_prompt(classification: dict[str, dict[str, str]]) -> str:
         "}\n\n"
         "Правила:\n"
         "- Не выдумывай факты. Формулировка должна опираться на дословную цитату.\n"
+        "- Пиши title, statement и rationale на языке источника (для русскоязычных "
+        "материалов — по-русски).\n"
+        "- title — название задачи/результата («Вход через SSO», «Хранение паролей»), "
+        "а не пересказ или копия цитаты; statement — требование, а не копия цитаты.\n"
+        "- Не включай повестку, обсуждения, мнения и реплики вида «Сегодня обсуждаем…», "
+        "«Давайте обсудим…», «Предлагаю обсудить…» как требования. Если фрагмент — "
+        "только обсуждение без требования, верни [].\n"
+        "- Для open_question формулируй statement как вопрос, требующий уточнения.\n"
         "- Цитата должна быть скопирована из фрагмента символ в символ.\n"
         "- Для functional обязательно выбери domain из списка; для non_functional — nfr_category; "
         "для constraint — constraint_kind.\n"
@@ -165,6 +181,10 @@ def _locate_quote(
     return True, start, end, "OK"
 
 
+def _norm_text(text: Any) -> str:
+    return " ".join(str(text or "").split()).lower().strip(" .,:;!?")
+
+
 def _normalize_candidate(
     raw: dict[str, Any],
     *,
@@ -176,8 +196,11 @@ def _normalize_candidate(
     stakeholders: dict[str, dict[str, str]],
     model: str,
     request_id: str | None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     quote = str(raw.get("quote") or "").strip()
+    if looks_like_discussion(quote):
+        # Повестка/обсуждение не является требованием — LLM мог ошибиться.
+        return None
     quote_ok, char_start, char_end, verification = _locate_quote(
         source_id, source_text, quote, chunk, sources_dir
     )
@@ -198,13 +221,32 @@ def _normalize_candidate(
         warnings.append("empty_statement")
         statement = quote or "Требование не сформулировано"
 
+    # Пост-валидация формулировки: название должно быть задачей, а не копией цитаты.
+    norm_title = _norm_text(title)
+    norm_statement = _norm_text(statement)
+    norm_quote = _norm_text(quote)
+    if fields["type"] != "open_question":
+        if norm_title and norm_quote and norm_title == norm_quote:
+            warnings.append("title_copied_from_quote")
+        if (
+            norm_statement
+            and norm_quote
+            and norm_statement == norm_quote
+            and (not has_requirement_cue(quote) or looks_like_opinion(quote))
+        ):
+            warnings.append("statement_copied_from_quote")
+        if norm_title and norm_title == norm_statement and len(title.split()) > 8:
+            warnings.append("weak_formulation:title_is_sentence")
+        if len(title) > 120:
+            warnings.append("weak_formulation:title_too_long")
+
     status = "verified" if quote_ok and not warnings else "needs_review"
     owned_by = infer_owner(quote, stakeholders) if quote else None
     attributed_to = None
     if quote_ok and char_start is not None and char_end is not None:
-        for statement in extract_statements(source_text):
-            if statement["char_start"] <= char_start and char_end <= statement["char_end"]:
-                attributed_to = statement.get("attributed_to")
+        for utterance in extract_statements(source_text):
+            if utterance["char_start"] <= char_start and char_end <= utterance["char_end"]:
+                attributed_to = utterance.get("attributed_to")
                 break
     raw_candidate = {
         "id": "",
@@ -370,19 +412,19 @@ def extract_candidate_requirements(
 
     normalized: list[dict[str, Any]] = []
     for raw, chunk in raw_candidates:
-        normalized.append(
-            _normalize_candidate(
-                raw,
-                source_id=source_id,
-                source_text=source_text,
-                chunk=chunk,
-                sources_dir=src_dir,
-                classification=classification,
-                stakeholders=stakeholders,
-                model=model_name,
-                request_id=request_id,
-            )
+        candidate = _normalize_candidate(
+            raw,
+            source_id=source_id,
+            source_text=source_text,
+            chunk=chunk,
+            sources_dir=src_dir,
+            classification=classification,
+            stakeholders=stakeholders,
+            model=model_name,
+            request_id=request_id,
         )
+        if candidate is not None:
+            normalized.append(candidate)
     # Смещения уже уточнены по исходнику; для чанка использован тот, откуда пришёл кандидат.
 
     # Удаляем дубли; для кандидатов из перекрывающихся чанков они совпадают по цитате.

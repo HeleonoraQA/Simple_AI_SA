@@ -18,6 +18,138 @@ SPEAKER_RE = re.compile(
 )
 WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 STOP_WORDS = {"это", "для", "при", "или", "как", "что", "чтобы", "также", "должен", "должна"}
+# Реплики-повестка/обсуждения, которые не являются требованиями.
+DISCUSSION_RE = re.compile(
+    r"^\s*(?:сегодня\s+|на\s+встрече\s+)?обсужда(?:ем|ли|ется)\b"
+    r"|^\s*(?:давайте\s+)?обсудим\b"
+    r"|^\s*повестка(?:\s+встречи)?\b"
+    r"|^\s*тема\s+(?:встречи|обсуждения)\b"
+    r"|^\s*вопрос\s+для\s+обсуждения\b"
+    r"|\bпредлагаю\s+обсудить\b"
+    r"|\bдавайте\s+обсудим\b",
+    re.IGNORECASE,
+)
+# Маркеры требования/нормативной формулировки (для проверки, что цитата — не обсуждение).
+REQUIREMENT_CUE_RE = re.compile(
+    r"\b(?:должен|должна|должно|должны|нужен|нужна|нужно|нужны|обязател[а-яё]*|"
+    r"требуется|требуются|требовать|необходим[а-яё]*|следует|нельзя|запрещ[а-яё]*|"
+    r"разреш[а-яё]*|может|могут|поддержива[а-яё]*|обеспечива[а-яё]*|хранить|"
+    r"реализовать|настроить|добавить|создать|отправлять|показывать|выгружать|"
+    r"формировать)\b",
+    re.IGNORECASE,
+)
+
+
+OPINION_RE = re.compile(
+    r"\b(?:предлагаю|предлагаем|думаю|считаю|кажется|наверное|хотелось\s+бы|давайте)\b",
+    re.IGNORECASE,
+)
+
+
+def looks_like_discussion(text: str) -> bool:
+    """Похоже ли высказывание на повестку/обсуждение, а не на требование."""
+    return bool(DISCUSSION_RE.search(str(text or "")))
+
+
+def looks_like_opinion(text: str) -> bool:
+    """Похоже ли высказывание на мнение/предложение, требующее нормализации."""
+    return bool(OPINION_RE.search(str(text or "")))
+
+
+def has_requirement_cue(text: str) -> bool:
+    """Содержит ли высказывание маркер требования/нормативной формулировки."""
+    return bool(REQUIREMENT_CUE_RE.search(str(text or "")))
+
+
+def _upper_first(text: str) -> str:
+    text = text.strip()
+    return text[0].upper() + text[1:] if text else text
+
+
+def _lower_first(text: str) -> str:
+    text = text.strip()
+    return text[0].lower() + text[1:] if text else text
+
+
+def draft_task_phrase(quote: str) -> str:
+    """Строит черновое название задачи («что нужно сделать») из дословной цитаты."""
+    text = " ".join(str(quote or "").split()).strip()
+    if not text:
+        return ""
+    text = text.rstrip(" .;:!?...")
+    previous = None
+    while previous != text:
+        previous = text
+        text = re.sub(
+            r"^(?:также|далее|ещё|еще|и|при этом)\s+", "", text, flags=re.IGNORECASE
+        )
+    text = re.sub(r"^политика\s+доступа\s*:\s*", "", text, flags=re.IGNORECASE)
+    text = text.strip(" ,;:-")
+    if not text:
+        return ""
+
+    result = ""
+    match = re.match(
+        r"^[^,.;:]{1,60}?\s+должн[а-яё]*\s+(.+)$", text, flags=re.IGNORECASE
+    )
+    if match:
+        result = match.group(1)
+    if not result:
+        match = re.match(
+            r"^(?:нужен|нужна|нужно|нужны|требуется|требуются|необходим[а-яё]*|"
+            r"следует|надо)\s+(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            result = match.group(1)
+    if not result:
+        match = re.match(
+            r"^(?P<subject>для\s+[^,.;:]{1,50}?)\s+"
+            r"(?P<predicate>обязател[а-яё]*|запрещ[а-яё]*|разреш[а-яё]*)\s+(?P<obj>.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            result = f"{match.group('obj').strip()} {_lower_first(match.group('subject'))}"
+    if not result:
+        match = re.match(
+            r"^(?P<object>.{1,60}?)\s+(?:предлагаю|нужно|следует|надо)\s+"
+            r"(?P<action>[а-яё]+(?:ть|ти|чь)(?:ся)?)\s*(?P<rest>.*)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            rest = match.group("rest").strip()
+            result = f"{match.group('action')} {_lower_first(match.group('object'))}"
+            if rest:
+                result = f"{result} {rest}"
+    if not result:
+        result = text
+
+    result = _upper_first(" ".join(result.split()).strip(" ,;:-"))
+    if len(result) > 120:
+        result = result[:117].rstrip() + "…"
+    return result
+
+
+def draft_formulation(quote: str) -> tuple[str, str]:
+    """Возвращает черновые (title, statement) задачи для детерминированного режима."""
+    task = draft_task_phrase(quote)
+    if not task:
+        fallback = "Требование не сформулировано"
+        return fallback, fallback
+    statement = task
+    if not re.match(
+        r"^(?:обеспечить|реализовать|настроить|добавить|создать|хранить|формировать)\b",
+        task,
+        flags=re.IGNORECASE,
+    ):
+        statement = f"Обеспечить: {_lower_first(task)}"
+    if not statement.endswith("."):
+        statement = f"{statement}."
+    title = task if len(task) <= 80 else task[:77].rstrip() + "…"
+    return title, statement
 
 
 def extract_statements(text: str) -> list[dict[str, Any]]:
