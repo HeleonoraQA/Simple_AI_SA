@@ -336,7 +336,7 @@ def test_t20_llm_failure_falls_back_to_deterministic(tmp_path, monkeypatch) -> N
         "_default_client",
         lambda: FakeClient(RuntimeError("model unavailable"), calls),
     )
-    response = client.post("/sources/fallback.txt/extract?engine=llm")
+    response = client.post("/sources/fallback.txt/extract")
     assert response.status_code == 200
     body = response.json()
     assert body["engine_requested"] == "llm"
@@ -345,6 +345,115 @@ def test_t20_llm_failure_falls_back_to_deterministic(tmp_path, monkeypatch) -> N
     assert body["requirements"]
     assert body["requirements"][0]["traceability"]["verification"] == "OK"
     assert body["errors"]
+
+
+def test_t22_default_extract_uses_llm_and_rejects_explicit_deterministic(tmp_path, monkeypatch) -> None:
+    """Без engine извлечение идёт через LLM; явный engine=deterministic запрещён."""
+    import app.memory.candidate_extractor as candidate_extractor
+
+    client, _ = _setup(tmp_path, monkeypatch)
+    content = "[10:00] Иван (PM): Пользователи должны входить через SSO.\n"
+    assert client.post(
+        "/sources", json={"source_id": "meeting_t22.txt", "content": content}
+    ).status_code == 200
+    calls: list[dict] = []
+    payload = [
+        {
+            "title": "Вход через SSO",
+            "statement": "Обеспечить вход пользователей через SSO.",
+            "type": "functional",
+            "domain": "auth_access",
+            "derivation": "explicit",
+            "quote": "Пользователи должны входить через SSO.",
+            "confidence": 0.9,
+            "rationale": "Явное требование к входу.",
+        }
+    ]
+    monkeypatch.setattr(
+        candidate_extractor,
+        "_default_client",
+        lambda: FakeClient(payload, calls),
+    )
+    response = client.post("/sources/meeting_t22.txt/extract")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["engine_requested"] == "llm"
+    assert body["engine_used"] == "llm"
+    assert body["fallback"] is False
+    assert calls, "LLM должна вызываться по умолчанию"
+    assert body["requirements"][0]["derivation"] == "explicit"
+
+    rejected = client.post("/sources/meeting_t22.txt/extract?engine=deterministic")
+    assert rejected.status_code == 400
+    assert "только через LLM" in rejected.json()["detail"]
+
+
+def test_t23_llm_extracts_implicit_requirement_candidates(tmp_path, monkeypatch) -> None:
+    """LLM-кандидат с derivation=implicit сохраняется с цитатой, признаком и в документах."""
+    import app.memory.candidate_extractor as candidate_extractor
+
+    client, _ = _setup(tmp_path, monkeypatch)
+    content = (
+        "[10:00] Мария (Security): Пароли должны храниться только в виде bcrypt-хеша.\n"
+        "[10:01] Иван (PM): Журнал аудита должен храниться 3 года.\n"
+    )
+    assert client.post(
+        "/sources", json={"source_id": "meeting_t23.txt", "content": content}
+    ).status_code == 200
+    calls: list[dict] = []
+    payload = [
+        {
+            "title": "Хеширование паролей",
+            "statement": "Обеспечить хеширование паролей алгоритмом bcrypt.",
+            "type": "non_functional",
+            "nfr_category": "security",
+            "derivation": "implicit",
+            "quote": "Пароли должны храниться только в виде bcrypt-хеша.",
+            "confidence": 0.78,
+            "rationale": "Следует из требования к хранению паролей.",
+        },
+        {
+            "title": "Хранение журнала аудита",
+            "statement": "Обеспечить хранение журнала аудита 3 года.",
+            "type": "constraint",
+            "constraint_kind": "regulatory",
+            "implicit": True,
+            "quote": "Журнал аудита должен храниться 3 года.",
+            "confidence": 0.72,
+            "rationale": "Неявное ограничение по сроку хранения журнала.",
+        },
+    ]
+    monkeypatch.setattr(
+        candidate_extractor,
+        "_default_client",
+        lambda: FakeClient(payload, calls),
+    )
+    response = client.post("/sources/meeting_t23.txt/extract")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["engine_used"] == "llm"
+    requirements = body["requirements"]
+    assert len(requirements) == 2
+    assert all(item["derivation"] == "implicit" for item in requirements)
+    assert all(item["traceability"]["verification"] == "OK" for item in requirements)
+    assert all(item["status"] == "verified" for item in requirements)
+    passwords = next(
+        item for item in requirements
+        if item["quote"] == "Пароли должны храниться только в виде bcrypt-хеша."
+    )
+    assert passwords["statement"] == "Обеспечить хеширование паролей алгоритмом bcrypt."
+    assert passwords["rationale"].startswith("Следует из")
+    assert client.post(f"/requirements/{passwords['node_id']}/approve", json={}).status_code == 200
+
+    stored = client.get("/requirements").json()["requirements"]
+    assert {item["derivation"] for item in stored} == {"implicit"}
+
+    request_id = body["request_id"]
+    json_path = tmp_path / "out" / request_id / "requirements.json"
+    md_path = tmp_path / "out" / request_id / "requirements.md"
+    saved = json.loads(json_path.read_text(encoding="utf-8"))
+    assert {item["derivation"] for item in saved} == {"implicit"}
+    assert "**Вывод:** неявное" in md_path.read_text(encoding="utf-8")
 
 
 def test_t20_requirements_md_includes_all_statuses(tmp_path) -> None:
@@ -489,7 +598,9 @@ def test_t21_llm_filters_discussion_and_validates_formulation(tmp_path, monkeypa
 
 
 def test_t21_deterministic_draft_formulation_and_edit(tmp_path, monkeypatch) -> None:
-    """Детерминированный режим фильтрует повестку, строит черновую задачу и needs_review."""
+    """Fallback без LLM фильтрует повестку, строит черновую задачу и needs_review."""
+    import app.memory.candidate_extractor as candidate_extractor
+
     client, _ = _setup(tmp_path, monkeypatch)
     content = (
         "[10:00] Иван (PM): Сегодня обсуждаем авторизацию для личного кабинета.\n"
@@ -499,9 +610,19 @@ def test_t21_deterministic_draft_formulation_and_edit(tmp_path, monkeypatch) -> 
     assert client.post(
         "/sources", json={"source_id": "meeting_draft.txt", "content": content}
     ).status_code == 200
-    response = client.post("/sources/meeting_draft.txt/extract?engine=deterministic")
+    monkeypatch.setattr(
+        candidate_extractor,
+        "_default_client",
+        lambda: (_ for _ in ()).throw(RuntimeError("LLM unavailable")),
+    )
+    response = client.post("/sources/meeting_draft.txt/extract")
     assert response.status_code == 200
-    requirements = response.json()["requirements"]
+    body = response.json()
+    assert body["engine_requested"] == "llm"
+    assert body["engine_used"] == "deterministic"
+    assert body["fallback"] is True
+    requirements = body["requirements"]
+    assert all(item["derivation"] == "explicit" for item in requirements)
     assert len(requirements) == 2
     assert all("обсуждаем" not in item["quote"].lower() for item in requirements)
 

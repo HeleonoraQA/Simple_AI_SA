@@ -60,8 +60,9 @@ def _chunk_source(text: str, source_id: str) -> list[dict[str, Any]]:
 
 def _build_system_prompt(classification: dict[str, dict[str, str]]) -> str:
     return (
-        "Ты — системный аналитик. Извлеки из фрагмента сырого источника только настоящие "
-        "требования/ограничения/допущения/открытые вопросы.\n"
+        "Ты — системный аналитик. Извлеки из фрагмента сырого источника требования-кандидаты: "
+        "как явные, так и неявные (выводимые из сказанного), а также ограничения, допущения "
+        "и открытые вопросы.\n"
         "Верни ТОЛЬКО валидный JSON-массив объектов без markdown и комментариев.\n"
         "Если требований во фрагменте нет — верни [].\n\n"
         "Формат объекта:\n"
@@ -72,9 +73,10 @@ def _build_system_prompt(classification: dict[str, dict[str, str]]) -> str:
         '  "domain": "домен только для functional",\n'
         '  "nfr_category": "категория только для non_functional",\n'
         '  "constraint_kind": "business | technical | regulatory только для constraint",\n'
+        '  "derivation": "explicit | implicit",\n'
         '  "quote": "дословная цитата из фрагмента без изменений",\n'
         '  "confidence": 0.0,\n'
-        '  "rationale": "кратко, почему это требование"\n'
+        '  "rationale": "кратко, почему это требование; для implicit — из чего следует вывод"\n'
         "}\n\n"
         "Правила:\n"
         "- Не выдумывай факты. Формулировка должна опираться на дословную цитату.\n"
@@ -82,6 +84,14 @@ def _build_system_prompt(classification: dict[str, dict[str, str]]) -> str:
         "материалов — по-русски).\n"
         "- title — название задачи/результата («Вход через SSO», «Хранение паролей»), "
         "а не пересказ или копия цитаты; statement — требование, а не копия цитаты.\n"
+        "- Извлекай не только явные требования, но и неявные: если из реплики логически "
+        "следует необходимое требование, которого прямо не сформулировали (например, "
+        "«пароли хранятся только в виде bcrypt-хеша» → «обеспечить хеширование паролей»), "
+        "добавь его как отдельного кандидата с derivation=implicit. Цитата-основание "
+        "обязательна и должна быть дословной; в rationale объясни, почему требование "
+        "следует из цитаты. Не создавай неявных требований, не опирающихся на источник.\n"
+        "- derivation=explicit — требование прямо сформулировано в цитате; "
+        "derivation=implicit — требование логически выводится из цитаты.\n"
         "- Не включай повестку, обсуждения, мнения и реплики вида «Сегодня обсуждаем…», "
         "«Давайте обсудим…», «Предлагаю обсудить…» как требования. Если фрагмент — "
         "только обсуждение без требования, верни [].\n"
@@ -185,6 +195,18 @@ def _norm_text(text: Any) -> str:
     return " ".join(str(text or "").split()).lower().strip(" .,:;!?")
 
 
+def _derivation(raw: dict[str, Any]) -> str:
+    """Признак явности кандидата: explicit (по умолчанию) или implicit."""
+    value = str(raw.get("derivation") or "").strip().lower()
+    if value in {"implicit", "неявное", "неявный", "неявно"}:
+        return "implicit"
+    if value in {"explicit", "явное", "явный", "явно"}:
+        return "explicit"
+    if raw.get("implicit") is True or raw.get("is_implicit") is True:
+        return "implicit"
+    return "explicit"
+
+
 def _normalize_candidate(
     raw: dict[str, Any],
     *,
@@ -256,6 +278,7 @@ def _normalize_candidate(
         "domain": fields["domain"],
         "nfr_category": fields["nfr_category"],
         "constraint_kind": fields["constraint_kind"],
+        "derivation": _derivation(raw),
         "confidence": _confidence(raw.get("confidence")),
         "rationale": str(raw.get("rationale") or "").strip(),
         "user_story": {"role": "", "goal": "", "value": ""},

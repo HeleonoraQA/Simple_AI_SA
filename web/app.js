@@ -8,7 +8,6 @@
   const uploadBtn = $("upload-btn");
   const sourceSelect = $("source-select");
   const extractBtn = $("extract-btn");
-  const llmExtractBtn = $("llm-extract-btn");
   const viewBtn = $("view-btn");
   const resetMemoryBtn = $("reset-memory-btn");
   const sourceInfoEl = $("source-info");
@@ -278,6 +277,7 @@
       `<div class="req-meta">` +
       `<span class="chip ${statusClass(status)}">статус: ${escapeHtml(status)}</span>` +
       `<span class="chip">тип: ${escapeHtml(req.type || "—")}</span>` +
+      (req.derivation === "implicit" ? `<span class="chip warn">неявное требование</span>` : "") +
       (classLabel ? `<span class="chip">${escapeHtml(classLabel)}</span>` : "") +
       `<span class="chip">приоритет: ${escapeHtml(req.priority)}</span>` +
       `</div>` +
@@ -414,19 +414,17 @@
     }
   }
 
-  async function extractRequirements(engine) {
+  async function extractRequirements() {
     const sourceId = sourceSelect.value;
     if (!sourceId) {
       setStatus("Выберите источник для извлечения требований", "error");
       return;
     }
-    const isLlm = engine === "llm";
-    const buttons = [extractBtn, llmExtractBtn].filter(Boolean);
-    buttons.forEach((btn) => { btn.disabled = true; });
-    setStatus(`Извлечение требований (${isLlm ? "LLM" : "детерминированно"}) из ${sourceId}…`, "work");
+    if (extractBtn) extractBtn.disabled = true;
+    setStatus(`Извлечение требований (LLM) из ${sourceId}…`, "work");
     try {
       const response = await fetch(
-        `/sources/${encodeURIComponent(sourceId)}/extract?engine=${encodeURIComponent(engine)}`,
+        `/sources/${encodeURIComponent(sourceId)}/extract`,
         { method: "POST" }
       );
       const body = await response.json();
@@ -438,8 +436,8 @@
       const loaded = await loadRequirements();
       const count = (body.requirements ?? []).length;
       const note = body.fallback
-        ? "LLM недоступен — использовано детерминированное извлечение"
-        : `движок: ${body.engine_used || engine}`;
+        ? "LLM недоступна — использовано детерминированное извлечение (черновые формулировки)"
+        : `движок: ${body.engine_used || "llm"}`;
       sourceInfoEl.textContent = `Из ${sourceId} извлечено кандидатов: ${count} (${note}).`;
       setStatus(
         `Извлечение завершено: кандидатов ${count}, показано ${loaded.items.length} (${note})`,
@@ -448,7 +446,7 @@
     } catch (error) {
       setStatus(`Ошибка извлечения: ${error.message}`, "error");
     } finally {
-      buttons.forEach((btn) => { btn.disabled = false; });
+      if (extractBtn) extractBtn.disabled = false;
     }
   }
 
@@ -566,8 +564,7 @@
   }
 
   uploadBtn.addEventListener("click", uploadFile);
-  extractBtn.addEventListener("click", () => extractRequirements("deterministic"));
-  llmExtractBtn.addEventListener("click", () => extractRequirements("llm"));
+  extractBtn.addEventListener("click", () => extractRequirements());
   viewBtn.addEventListener("click", viewStoredRequirements);
   resetMemoryBtn.addEventListener("click", resetMemory);
   batchApproveBtn.addEventListener("click", batchApprove);

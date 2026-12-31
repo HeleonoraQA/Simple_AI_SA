@@ -62,6 +62,7 @@ def extract_requirements(
             "domain": "other",
             "nfr_category": None,
             "constraint_kind": None,
+            "derivation": "explicit",
             "confidence": None,
             "rationale": (
                 "Детерминированное извлечение: черновая формулировка по дословной "

@@ -12,6 +12,7 @@ from app.context import CONTEXT_DIR, load_context_file
 FALLBACK_REQUIREMENT_TEMPLATE = """## REQ-XXX: <краткое название>
 - **Формулировка:** <формулировка>
 - **Классификация:** тип: <тип>; домен: <домен>; категория НФТ: <категория НФТ>; вид ограничения: <вид ограничения>
+- **Вывод:** <явное/неявное>
 - **User Story:** Как <роль>, я хочу <цель>, чтобы <ценность>.
 - **Acceptance Criteria:**
   - **Given** <контекст>
@@ -136,6 +137,9 @@ def normalize_requirement(raw: Any, index: int = 1) -> dict[str, Any]:
     extraction = _to_dict(source.get("extraction"))
     warnings = source.get("warnings")
     warning_list = [str(item) for item in warnings] if isinstance(warnings, list) else []
+    derivation = str(source.get("derivation") or "explicit").strip().lower()
+    if derivation not in {"explicit", "implicit"}:
+        derivation = "explicit"
 
     normalized = {
         "id": str(source.get("id") or f"REQ-{index:03d}").strip(),
@@ -145,6 +149,7 @@ def normalize_requirement(raw: Any, index: int = 1) -> dict[str, Any]:
         "domain": str(domain).strip() if domain else None,
         "nfr_category": str(nfr_category).strip() if nfr_category else None,
         "constraint_kind": str(constraint_kind).strip() if constraint_kind else None,
+        "derivation": derivation,
         "confidence": _confidence_value(source.get("confidence")),
         "rationale": str(source.get("rationale") or "").strip(),
         "user_story": {
@@ -310,6 +315,8 @@ def _render_requirement_block(template_lines: list[str], requirement: dict[str, 
         out = out.replace("<домен>", str(requirement.get("domain") or "—"))
         out = out.replace("<категория НФТ>", str(requirement.get("nfr_category") or "—"))
         out = out.replace("<вид ограничения>", str(requirement.get("constraint_kind") or "—"))
+        derivation_label = "неявное" if requirement.get("derivation") == "implicit" else "явное"
+        out = out.replace("<явное/неявное>", derivation_label)
         out = out.replace("<роль>", str(user_story.get("role", "")))
         out = out.replace("<цель>", str(user_story.get("goal", "")))
         out = out.replace("<ценность>", str(user_story.get("value", "")))

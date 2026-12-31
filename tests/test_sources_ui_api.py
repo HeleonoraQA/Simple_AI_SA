@@ -9,8 +9,16 @@ from app.agent_core import verify_exact_quote
 
 
 def _setup(tmp_path, monkeypatch):
+    import app.memory.candidate_extractor as candidate_extractor
     import app.server as server
 
+    # По умолчанию извлечение идёт через LLM; здесь имитируем её недоступность,
+    # чтобы проверить автоматический детерминированный fallback.
+    monkeypatch.setattr(
+        candidate_extractor,
+        "_default_client",
+        lambda: (_ for _ in ()).throw(RuntimeError("LLM unavailable")),
+    )
     sources = tmp_path / "sources"
     sources.mkdir()
     monkeypatch.setattr(server, "SOURCES_DIR", sources)

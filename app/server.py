@@ -190,12 +190,18 @@ def upload_source(request: SourceUploadRequest) -> dict[str, Any]:
 @app.post("/sources/{source_id}/extract")
 def extract_source_requirements(
     source_id: str,
-    engine: str = Query(default="deterministic", description="llm | deterministic"),
+    engine: str = Query(default="llm", description="llm (детерминированный — только fallback)"),
 ) -> dict[str, Any]:
-    """Извлекает кандидатов/требования из источника: LLM с fallback на deterministic."""
-    engine_name = str(engine or "deterministic").strip().lower()
-    if engine_name not in {"llm", "deterministic"}:
-        raise HTTPException(status_code=400, detail="engine должен быть llm или deterministic")
+    """Извлекает кандидатов из источника через LLM; детерминированный режим — только fallback."""
+    engine_name = str(engine or "llm").strip().lower()
+    if engine_name != "llm":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Извлечение выполняется только через LLM; детерминированный режим "
+                "используется автоматически только при недоступности LLM"
+            ),
+        )
     try:
         load_source(source_id, SOURCES_DIR)  # проверка пути и существования
     except FileNotFoundError:
@@ -206,37 +212,28 @@ def extract_source_requirements(
     indexer.sync()
     request_id = f"extract_{uuid.uuid4().hex[:10]}"
 
-    if engine_name == "deterministic":
+    try:
+        result = extract_candidate_requirements(
+            source_id,
+            sources_dir=SOURCES_DIR,
+            context_dir=CONTEXT_DIR,
+            graph=graph,
+            request_id=request_id,
+        )
+        result["engine_requested"] = "llm"
+        result["engine_used"] = "llm"
+        result["fallback"] = False
+        result["request_id"] = request_id
+    except Exception as exc:  # noqa: BLE001 - любой сбой LLM => fallback
         result = extract_requirements(
             source_id, sources_dir=SOURCES_DIR, context_dir=CONTEXT_DIR, graph=graph
         )
-        result["engine_requested"] = "deterministic"
+        result["engine_requested"] = "llm"
         result["engine_used"] = "deterministic"
-        result["fallback"] = False
+        result["fallback"] = True
+        result["model"] = None
+        result["errors"] = [{"error": str(exc)}]
         result["request_id"] = request_id
-    else:
-        try:
-            result = extract_candidate_requirements(
-                source_id,
-                sources_dir=SOURCES_DIR,
-                context_dir=CONTEXT_DIR,
-                graph=graph,
-                request_id=request_id,
-            )
-            result["engine_requested"] = "llm"
-            result["engine_used"] = "llm"
-            result["fallback"] = False
-            result["request_id"] = request_id
-        except Exception as exc:  # noqa: BLE001 - любой сбой LLM => fallback
-            result = extract_requirements(
-                source_id, sources_dir=SOURCES_DIR, context_dir=CONTEXT_DIR, graph=graph
-            )
-            result["engine_requested"] = "llm"
-            result["engine_used"] = "deterministic"
-            result["fallback"] = True
-            result["model"] = None
-            result["errors"] = [{"error": str(exc)}]
-            result["request_id"] = request_id
 
     write_requirements_document(request_id, result.get("requirements") or [], out_dir=OUT_DIR)
     return result

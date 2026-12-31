@@ -56,8 +56,8 @@ out/<request_id>/              # артефакты выполнения (OUT_DI
 | `POST /chat/stream` | иначе | OpenAI chat completions tool-loop (`_stream_agent_events_inner`) | да |
 | `POST /chat` | те же три ветки | тот же `stream_agent`, ответ JSON | зависит |
 | `POST /sources` | загрузка `.txt`/`.md` | запись в `sources/`, `clear_source_cache()`, `indexer.sync()` | нет |
-| `POST /sources/{source_id}/extract?engine=llm` | кнопка «Извлечь требования (LLM)» | `app/memory/candidate_extractor.py` → `GraphMemory.commit_candidate()`; при сбое LLM — fallback на `extractor.py` | да (с fallback) |
-| `POST /sources/{source_id}/extract` (без `engine` / `engine=deterministic`) | совместимый вызов/детерминированный режим | `app/memory/extractor.py` + граф | нет |
+| `POST /sources/{source_id}/extract` (без `engine` / `engine=llm`) | кнопка «Извлечь требования (LLM)» | `app/memory/candidate_extractor.py` → `GraphMemory.commit_candidate()`; при сбое/недоступности LLM — автоматический fallback на `extractor.py` (`engine_used=deterministic`, `fallback=true`) | да (с fallback) |
+| `POST /sources/{source_id}/extract?engine=deterministic` | явный обход LLM запрещён | `400` | нет |
 | `GET /classification` | справочник для UI | `load_classification(context/)` | нет |
 | `GET /requirements?status=&type=&domain=&nfr_category=&constraint_kind=` | просмотр/фильтры требований всех статусов | `GraphMemory.requirements()` + `normalize_requirement` | нет |
 | `PATCH /requirements/{id}` | редактирование формулировки/классификации | `GraphMemory.update_requirement()` + `Decision` | нет |
@@ -252,15 +252,18 @@ data: {"request_id":"...","finish_reason":"stop"}
 `query_mode=requirements`. Поскольку все факты подтверждены детерминированно, запрос
 работает при `mock=false` без `OPENAI_API_KEY` и без пакета `openai`.
 
-Детерминированное извлечение требований из одного источника (`engine=deterministic`,
-а также fallback при недоступности LLM) использует те же принципы:
+Извлечение требований из источника выполняется через LLM; явный обход
+(`engine=deterministic`) отклоняется `400`. Детерминированный экстрактор
+`app/memory/extractor.py` запускается только автоматически как fallback при
+недоступности/сбое LLM и использует те же принципы:
 `extract_statements()` → `verify_exact_quote()` для каждой реплики → `infer_owner()` →
 `normalize_requirement()` → `GraphMemory.commit_requirement()`.
 Реплики-повестка/обсуждения (`looks_like_discussion`, `DISCUSSION_RE` в
 `app/memory/attribution.py`) отбрасываются. Название и формулировка строятся как
 черновая задача (`draft_formulation`: «что нужно сделать», не копия цитаты), а не
-копируются из цитаты; такие кандидаты получают `status=needs_review` и
-`warnings=["deterministic_draft"]`, поэтому без LLM они считаются черновыми.
+копируются из цитаты; такие кандидаты получают `status=needs_review`,
+`warnings=["deterministic_draft"]` и `derivation="explicit"`, поэтому без LLM они
+считаются черновыми.
 
 LLM-извлечение кандидатов (`engine=llm`, `app/memory/candidate_extractor.py`):
 1. источник режется на чанки с глобальными `char_start/char_end`
@@ -269,9 +272,12 @@ LLM-извлечение кандидатов (`engine=llm`, `app/memory/candida
    и требованием строгого JSON-массива кандидатов; промпт содержит справочник
    `context/classification.json`, границу доверия, требование языка источника, а также
    задачные `title` (краткое название задачи, не копия цитаты) и `statement`
-   (нормативная формулировка, не копия цитаты); повестка/обсуждения/мнения запрещены
-   (если требований нет — `[]`); невалидный JSON повторяется (`EXTRACT_LLM_RETRIES`),
-   упавший чанк пропускается с записью в `errors`;
+   (нормативная формулировка, не копия цитаты); LLM извлекает и явные, и неявные
+   требования: `derivation="implicit"` — требование логически следует из дословной
+   цитаты (обоснование вывода — в `rationale`), `derivation="explicit"` — прямо
+   сформулировано; повестка/обсуждения/мнения запрещены (если требований нет — `[]`);
+   невалидный JSON повторяется (`EXTRACT_LLM_RETRIES`), упавший чанк пропускается с
+   записью в `errors`;
 3. `verify_exact_quote()` и поиск в исходнике уточняют `char_start/char_end`;
    неподтверждённая цитата или классификация вне справочника → `needs_review`;
 4. пост-валидация: кандидаты с цитатой-обсуждением отбрасываются
@@ -286,6 +292,11 @@ LLM-извлечение кандидатов (`engine=llm`, `app/memory/candida
    `rejected`, `review`, правки `edited` и решения, не создавая дублей;
 7. при полном сбое LLM сервер возвращает детерминированный результат с
    `engine_used=deterministic`, `fallback=true` и списком `errors`.
+
+`derivation` (`explicit`/`implicit`) нормализуется (`implicit: true` и русские
+алиасы также распознаются), хранится в узле `Requirement`, возвращается API,
+сохраняется при повторном извлечении и правках, выводится бейджем «неявное
+требование» в UI и строкой «Вывод: явное/неявное» в `requirements.md`.
 
 Редактирование (`PATCH /requirements/{id}`) снимает замечания выборочно: правка
 классификации (`type`/`domain`/`nfr_category`/`constraint_kind`) убирает
@@ -382,10 +393,10 @@ top-level для совместимости с контрактом T20):
   - «Добавить файл» → `POST /sources` (`{source_id, content, overwrite}`): проверка имени
     (только `.txt`/`.md`, без путей и `.env`/`.key`/`.pem`/`secrets`), запись в `sources/`,
     сброс `SOURCE_CACHE`, `indexer.sync()`;
-  - «Извлечь требования (LLM)» → `POST /sources/{source_id}/extract?engine=llm`
-    (при недоступности LLM сервер вернёт детерминированный fallback);
-  - «Извлечь (детерм.)» → `POST /sources/{source_id}/extract?engine=deterministic`
-    (совместимый режим без LLM);
+  - «Извлечь требования (LLM)» → `POST /sources/{source_id}/extract` (без `engine`):
+    LLM-извлечение; при недоступности LLM сервер автоматически вернёт
+    детерминированный fallback (`fallback=true`), статус в UI покажет это; отдельной
+    кнопки детерминированного извлечения нет;
   - «Просмотр извлеченных требований» → `GET /requirements`;
   - «Очистить память» → `POST /memory/reset` (с подтверждением): удаляет требования,
     конфликты и решения из графа, `sources/` и индекс остаются; затем можно заново
@@ -433,11 +444,12 @@ python -m pytest -q tests
 
 Тесты (`tests/`) покрывают: сборку промпта и контекста, mock/async SSE-сценарий,
 heartbeat и replay, поиск противоречий и графовую память, запрос про противоречия без
-`mock`/ключей, загрузку файлов и детерминированное извлечение требований, а также T20:
-LLM-кандидатов с мок-клиентом, классификацию и `needs_review`, запрет утверждения
-неподтверждённой цитаты, редактирование/неизменяемость трассировки, фильтры,
-массовое утверждение, сохранение решений при повторном извлечении, fallback и
-статусы в `requirements.md/json`.
+`mock`/ключей, загрузку файлов и детерминированное извлечение требований (fallback при
+недоступности LLM), а также T20–T23: LLM-кандидатов с мок-клиентом, классификацию и
+`needs_review`, запрет утверждения неподтверждённой цитаты, редактирование/
+неизменяемость трассировки, фильтры, массовое утверждение, сохранение решений при
+повторном извлечении, fallback и статусы в `requirements.md/json`, LLM как режим по
+умолчанию/запрет `engine=deterministic`, неявные требования `derivation=implicit`.
 
 Хуки `.husky/` (включаются `git config core.hooksPath .husky`): `pre-commit` и `pre-push`
 запрещают коммит/пуш `.env`, `.env.*`, `*.key`, `*.pem`, `secrets/`; `commit-msg`

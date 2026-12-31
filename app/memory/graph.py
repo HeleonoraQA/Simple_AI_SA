@@ -232,6 +232,7 @@ class GraphMemory:
                     "domain",
                     "nfr_category",
                     "constraint_kind",
+                    "derivation",
                     "confidence",
                     "rationale",
                     "user_story",
@@ -278,6 +279,9 @@ class GraphMemory:
             "domain": candidate.get("domain"),
             "nfr_category": candidate.get("nfr_category"),
             "constraint_kind": candidate.get("constraint_kind"),
+            "derivation": (
+                "implicit" if candidate.get("derivation") == "implicit" else "explicit"
+            ),
             "confidence": candidate.get("confidence"),
             "rationale": str(candidate.get("rationale") or ""),
             "user_story": candidate.get("user_story") or {},
